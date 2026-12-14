@@ -48,6 +48,14 @@ struct Config {
     int encode_core;     /* encode_core=default (-2) | 0..3 */
     int fb_cache;        /* fb_cache=off (0) | flush (1)  review pass 3 */
     int fb_snapshot;     /* fb_snapshot=off (0) | on (1)  review pass 3 */
+    /* Hardware round 1 -- new behaviour defaults OFF / unchanged: */
+    int fb_gpu_guard;    /* fb_gpu_guard=on: skip GPU register reads while
+                          * PDN says the GPU is in reset (freeze guard) */
+    int encode_prio_low; /* encode_prio=low: encoder below the app's
+                          * priority (0x3E) so it can never starve it */
+    int jpeg_fast;       /* jpeg_fast=on: JDCT_IFAST forward DCT */
+    int fb_burst;        /* fb_burst=on: LDM-burst framebuffer reads */
+    int cpu_budget_pct;  /* cpu_budget_pct=10..80, default 25 (PROTOCOL) */
     int source_sd;       /* 1 if config.txt was read */
 };
 

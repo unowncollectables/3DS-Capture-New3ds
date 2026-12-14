@@ -17,6 +17,7 @@
 #include "stream.h"
 #include "fbsrc.h"
 #include "capture.h"
+#include "fbconv.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -38,7 +39,7 @@ uint32_t now_ms(void) {
 static FILE *log_file = NULL;
 
 void slogf(const char *fmt, ...) {
-    char line[256];
+    char line[512];   /* was 256: the CONFIG line outgrew it (cut at "fb_snapshot=of") */
     va_list ap; va_start(ap, fmt);
     int n = vsnprintf(line, sizeof(line) - 2, fmt, ap);
     va_end(ap);
@@ -225,6 +226,8 @@ static void config_defaults(struct Config *c) {
     c->capture_eye = 0; c->fb_select = FBSEL_OWN;
     c->sleep_pause = 0; c->encode_core = -2;
     c->fb_cache = 0; c->fb_snapshot = 0;
+    c->fb_gpu_guard = 0; c->encode_prio_low = 0; c->jpeg_fast = 0;
+    c->fb_burst = 0; c->cpu_budget_pct = 25;
 }
 
 static void config_load(struct Config *c) {
@@ -370,6 +373,26 @@ static void config_load(struct Config *c) {
             if (!strcasecmp(val, "off")) c->fb_snapshot = 0;
             else if (!strcasecmp(val, "on")) c->fb_snapshot = 1;
             else warnf(lineno, "fb_snapshot", "bad-value");
+        } else if (!strcasecmp(key, "fb_gpu_guard")) {
+            if (!strcasecmp(val, "off")) c->fb_gpu_guard = 0;
+            else if (!strcasecmp(val, "on")) c->fb_gpu_guard = 1;
+            else warnf(lineno, "fb_gpu_guard", "bad-value");
+        } else if (!strcasecmp(key, "encode_prio")) {
+            if (!strcasecmp(val, "normal")) c->encode_prio_low = 0;
+            else if (!strcasecmp(val, "low")) c->encode_prio_low = 1;
+            else warnf(lineno, "encode_prio", "bad-value");
+        } else if (!strcasecmp(key, "jpeg_fast")) {
+            if (!strcasecmp(val, "off")) c->jpeg_fast = 0;
+            else if (!strcasecmp(val, "on")) c->jpeg_fast = 1;
+            else warnf(lineno, "jpeg_fast", "bad-value");
+        } else if (!strcasecmp(key, "fb_burst")) {
+            if (!strcasecmp(val, "off")) c->fb_burst = 0;
+            else if (!strcasecmp(val, "on")) c->fb_burst = 1;
+            else warnf(lineno, "fb_burst", "bad-value");
+        } else if (!strcasecmp(key, "cpu_budget_pct")) {
+            if (parse_int_strict(val, &v) && v >= 10 && v <= 80)
+                c->cpu_budget_pct = (int)v;
+            else warnf(lineno, "cpu_budget_pct", "bad-value");
         } else {
             warnf(lineno, key, "unknown-key");
         }
@@ -412,6 +435,7 @@ void gov_on_connect(void) {
     struct GovState fresh;
     gov_state_init_variant(&fresh, g.cfg.fps_cap, g.cfg.jpeg_quality,
                            g.cfg.ladder_variant);      /* SS5.5 R2 */
+    gov_set_cpu_budget(&fresh, g.cfg.cpu_budget_pct);
     LightLock_Lock(&g.stats_lock);
     g.gov = fresh;
     LightLock_Unlock(&g.stats_lock);
@@ -578,6 +602,7 @@ int main(void) {
     config_load(&g.cfg);
     gov_state_init_variant(&g.gov, g.cfg.fps_cap, g.cfg.jpeg_quality,
                            g.cfg.ladder_variant);
+    gov_set_cpu_budget(&g.gov, g.cfg.cpu_budget_pct);
 
     if (g.cfg.log_on && R_SUCCEEDED(fs_rc)) {
         mkdir("sdmc:/3ds-capture", 0777);
@@ -606,6 +631,15 @@ int main(void) {
           g.cfg.fb_select == FBSEL_BOTTOM ? "bottom" : "own",
           g.cfg.sleep_pause ? "on" : "off", g.cfg.encode_core,
           g.cfg.fb_cache ? "flush" : "off", g.cfg.fb_snapshot ? "on" : "off");
+    /* Hardware round 1 keys on their own line (the CONFIG prefix is
+     * what parse_capture_log matches). ladder_mode=adaptive says it
+     * plainly: ladder=pinned above is the rung TABLE, the governor
+     * still moves along it with load (governor.h). */
+    slogf("3DSCAP CONFIG2 fb_gpu_guard=%s encode_prio=%s jpeg_fast=%s fb_burst=%s cpu_budget_pct=%d ladder_mode=adaptive",
+          g.cfg.fb_gpu_guard ? "on" : "off",
+          g.cfg.encode_prio_low ? "low" : "normal",
+          g.cfg.jpeg_fast ? "on" : "off", g.cfg.fb_burst ? "on" : "off",
+          g.cfg.cpu_budget_pct);
     for (int i = 0; i < warn_count; i++) slogf("%s", warn_lines[i]);
 
     /* Static arena: requested == allocated by construction. Total is
@@ -628,6 +662,9 @@ int main(void) {
      * exactly as before. capture_source=fb tries the real framebuffers
      * and falls back to the pattern per frame on any failure. */
     capture_set_logger(slogf);
+    capture_set_clock(now_ms);           /* enables backoff + settle */
+    capture_set_gpu_guard(g.cfg.fb_gpu_guard);
+    fbconv_set_burst(g.cfg.fb_burst);
     capture_set_options(g.cfg.fb_cache, g.cfg.fb_snapshot);
     capture_configure(g.cfg.capture_source, g.cfg.fb_method,
                       g.cfg.capture_eye, g.cfg.fb_select);
@@ -683,13 +720,22 @@ int main(void) {
          * services always win. A core the exheader does not allow
          * (the default CXI allows core 0 only) makes threadCreate
          * fail, and we fall back to the default placement. */
-        int prio = g.cfg.encode_core == 1 ? 0x3F : base_prio - 4;
+        int prio = g.cfg.encode_core == 1 ? 0x3F
+                 : g.cfg.encode_prio_low ? 0x3E : base_prio - 4;
         t_enc = threadCreate(encode_thread, NULL, 16384, prio, g.cfg.encode_core, false);
         slogf("3DSCAP CORE thread=encode requested=%d prio=0x%02X result=%s",
               g.cfg.encode_core, prio, t_enc ? "OK" : "FAILED fallback=default");
     }
-    if (!t_enc)
-        t_enc = threadCreate(encode_thread, NULL, 16384, base_prio - 4, -2, false);
+    if (!t_enc) {
+        /* encode_prio=low: below a typical app main thread (0x30), so
+         * on core 0 the encoder only ever gets time the foreground
+         * app/HOME Menu is not using. Default keeps 0x2C. */
+        int prio = g.cfg.encode_prio_low ? 0x3E : base_prio - 4;
+        t_enc = threadCreate(encode_thread, NULL, 16384, prio, -2, false);
+        if (g.cfg.encode_prio_low)
+            slogf("3DSCAP CORE thread=encode prio=0x%02X result=%s",
+                  prio, t_enc ? "OK" : "FAILED");
+    }
     Thread t_net = threadCreate(network_thread, NULL, 8192, base_prio + 4, -2, false);
     Thread t_watch = threadCreate(shutdown_watch_thread, NULL, 8192, base_prio + 4, -2, false);
     if (!t_cap || !t_enc || !t_net || !t_watch) {
@@ -730,8 +776,16 @@ int main(void) {
      * is watched by shutdown_watch_thread, which sets g.shutdown_req;
      * the check at the bottom of this loop is its consumer. */
     uint32_t stats_accum_ms = 0;
+    int sub_tick = 0;
     for (;;) {
-        svcSleepThread(500000000ULL);  /* 500 ms */
+        /* 100 ms steps (hardware round 1): the log is flushed as soon
+         * as anything is in it, so a hard freeze leaves at most ~100 ms
+         * of lines unwritten (was up to 500 ms). The governor and the
+         * STATS window still advance every 500 ms. */
+        svcSleepThread(100000000ULL);  /* 100 ms */
+        if (g.log_used) log_flush();
+        if (++sub_tick < 5 && !g.shutdown_req) continue;
+        sub_tick = 0;
         if (!g.inert) governor_tick_500ms();
         log_flush();
         /* STATS windows start at connect: while no viewer is
@@ -767,9 +821,10 @@ int main(void) {
              * established prefix): peak1s_pct is the highest trailing-
              * 1 s utilisation the governor saw in this window -- the
              * DESIGN 10.3(8) budget is per 1 s, not per 5 s. */
-            uint32_t fbf = 0, patf = 0;
+            uint32_t fbf = 0, patf = 0, skipped = 0, mid = 0;
             capture_counters(&fbf, &patf);
-            slogf("3DSCAP STATS window_s=5 busy_ms=%llu util_pct=%llu enc_ms_avg=%lu frames_ok=%lu frames_dropped=%lu rung=%d/%d/%s log_dropped=%lu log_lost_bytes=%lu log_write_failed=%d peak1s_pct=%lu fb_frames=%lu pattern_frames=%lu paused=%d fb_flips_mid=%lu",
+            capture_guard_counters(&skipped, &mid);
+            slogf("3DSCAP STATS window_s=5 busy_ms=%llu util_pct=%llu enc_ms_avg=%lu frames_ok=%lu frames_dropped=%lu rung=%d/%d/%s log_dropped=%lu log_lost_bytes=%lu log_write_failed=%d peak1s_pct=%lu fb_frames=%lu pattern_frames=%lu paused=%d fb_flips_mid=%lu fb_skipped=%lu fb_mid_aborts=%lu rung_label=%s",
                   (unsigned long long)(busy / TICKS_PER_MS),
                   (unsigned long long)((busy / TICKS_PER_MS) * 100 / 5000),
                   (unsigned long)enc_ms_avg,
@@ -781,7 +836,9 @@ int main(void) {
                   g.log_write_failed ? 1 : 0,
                   (unsigned long)(peak_pm / 10),
                   (unsigned long)fbf, (unsigned long)patf, g.paused ? 1 : 0,
-                  (unsigned long)capture_flips_mid());
+                  (unsigned long)capture_flips_mid(),
+                  (unsigned long)skipped, (unsigned long)mid,
+                  gov_label(g.gov.rung));
             log_flush();
         }
         if (g.shutdown_req) {

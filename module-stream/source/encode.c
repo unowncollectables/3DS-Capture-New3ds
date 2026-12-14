@@ -146,12 +146,14 @@ void encode_thread(void *arg) {
                 *c = NULL;
             }
             if (!*c) {
-                *c = jslice_open(w, h, job.quality, g.staging, STAGING_BYTES);
+                *c = jslice_open_opts(w, h, job.quality, g.staging,
+                                      STAGING_BYTES, 0, g.cfg.jpeg_fast);
                 cached_w[screen] = w; cached_h[screen] = h;
             }
             enc = *c;
         } else {
-            enc = jslice_open(w, h, job.quality, g.staging, STAGING_BYTES);
+            enc = jslice_open_opts(w, h, job.quality, g.staging,
+                                   STAGING_BYTES, 0, g.cfg.jpeg_fast);
         }
         int aborted = 0;
         if (!enc) aborted = 1;
