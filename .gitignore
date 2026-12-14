@@ -11,5 +11,14 @@
 build/
 build-out/
 __pycache__/
+*.pyc
+.venv/
+venv/
+.ruff_cache/
+# Viewer/discovery runtime state and selftest artifacts.
+discovery-state.json
+.wcapture-discovery-none.json
+*.ppm
+capture.log
 # Test-package payloads are assembled and verified locally, not stored.
 *.zip

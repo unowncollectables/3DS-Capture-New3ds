@@ -1,0 +1,5 @@
+# PC-side tools (viewer, simulator, selftests).
+# Everything else in the Python tree is standard library only.
+# BUILDING.md section 1.5 pins Pillow 10.2.0 / CPython 3.12 as the verified
+# combination; newer Pillow generally works but is not verified here.
+Pillow>=10.2

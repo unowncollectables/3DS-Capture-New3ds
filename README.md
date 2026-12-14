@@ -64,6 +64,27 @@ test packages in order. Test packages themselves (SD payloads) are
 deliberately **not** in this tree; they are assembled per
 `BUILDING.md` and verified with `tools/verify_package.py`.
 
+## Quick start (PC side, no console needed)
+
+```
+python -m venv .venv && .venv\Scripts\activate     # Windows (use source .venv/bin/activate on Linux/macOS)
+pip install -r requirements.txt
+python spike2-full/pc_viewer.py --selftest          # protocol + decoder self-test
+python tools/console_simulator2.py                  # fake console on 127.0.0.1:39733 (separate terminal)
+python spike2-full/pc_viewer.py 127.0.0.1           # live viewer against the simulator
+python spike2-full/pc_viewer.py --probe 192.168.x.y # discovery probe against a real console
+python tools/verify_package.py --selftest           # package safety verifier self-test
+```
+
+The viewer needs Pillow and Tk (Tk ships with the python.org installer;
+on Debian/Ubuntu: `sudo apt install python3-tk`). `--help` lists
+`--port`, `--scale` and `--no-probe`. Lint with `pip install -r
+requirements-dev.txt && ruff check .`.
+
+The console-side C code builds with devkitPro (needs `make`); see
+`BUILDING.md`. `makerom` (Project_CTR) is needed for the `.cxi` step
+only — the ELF and `.3dsx` targets build without it.
+
 ## Layout
 
 - `module-stream/` — the streaming capture module (capture behind an

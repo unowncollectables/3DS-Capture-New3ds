@@ -1,0 +1,8 @@
+# Lint config: catches real bugs (undefined names, unused vars, bad
+# exception chaining) without forcing a restyle of the existing tree.
+target-version = "py312"
+extend-exclude = ["test-package-1", "test-package-2"]  # frozen snapshots of spike viewers
+
+[lint]
+select = ["E9", "F", "B", "PLE"]
+ignore = ["B905", "B007"]
