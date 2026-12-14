@@ -929,6 +929,7 @@ def summarise(p):
 HB_WORDS = {
     "cap": ("capture timer", {"pace": "pacing frames", "dispatch": "handing a frame to the encoder",
                               "noclient": "idle (no viewer connected)", "paused": "paused (lid shut)",
+                              "quiet": "idle on purpose (an app is starting: launch hold-off)",
                               "idle": "stopped"}),
     "enc": ("encoder", {"wait": "waiting for the next frame", "open": "starting a frame",
                         "read": "READING THE SCREEN", "jpeg": "compressing", "finish": "finishing a frame",

@@ -40,7 +40,7 @@ uint32_t now_ms(void) {
 /* ---------------- heartbeat names (stream.h) ---------------- */
 const char *hb_stage_name(int s) {
     static const char *const n[HBS_COUNT] = {
-        "-", "idle", "noclient", "paused", "pace", "dispatch",
+        "-", "idle", "noclient", "paused", "pace", "dispatch", "quiet",
         "wait", "open", "read", "jpeg", "finish", "queue", "exit",
         "socinit", "probe", "accept", "recv", "send", "idle", "shutdown", "exit",
         "wait", "got",
@@ -247,6 +247,7 @@ static void config_defaults(struct Config *c) {
     c->legacy_appinit = 0; c->heap_greedy = 0;
     c->soc_buffer_kb = 256; c->send_timeout_ms = 250; c->transition_quiet_ms = 2000;
     c->module_core = 1; c->heartbeat_ms = 1000;
+    c->launch_quiet_ms = 8000;   /* round 7: idle this long after an app starts */
 }
 
 static void config_load(struct Config *c) {
@@ -436,6 +437,10 @@ static void config_load(struct Config *c) {
             if (parse_int_strict(val, &v) && v >= 250 && v <= 5000)
                 c->heartbeat_ms = (int)v;
             else warnf(lineno, "heartbeat_ms", "bad-value");
+        } else if (!strcasecmp(key, "launch_quiet_ms")) {
+            if (parse_int_strict(val, &v) && v >= 0 && v <= (long)LAUNCH_QUIET_MAX_MS)
+                c->launch_quiet_ms = (int)v;
+            else warnf(lineno, "launch_quiet_ms", "bad-value");
         } else if (!strcasecmp(key, "soc_buffer_kb")) {
             if (parse_int_strict(val, &v) && v >= 64 && v <= 256 && (v % 4) == 0)
                 c->soc_buffer_kb = (int)v;
@@ -644,6 +649,84 @@ static void sleep_watch_thread(void *arg) {
     ptmuExit();
 }
 
+/* ---------------- launch hold-off (round 7) ----------------
+ * Run by the capture thread (it already wakes every 2-50 ms, with or
+ * without a viewer). Samples the APPLICATION memory region every
+ * LAUNCH_POLL_MS; "no app -> app" starts a quiet window of
+ * launch_quiet_ms. While the window is open every thread stands down
+ * (see capture_thread, encode_thread, network_thread and the
+ * supervisor loop): no framebuffer reads, no encoding, slow network
+ * polling, no heartbeat writes. The window is re-armed from scratch at
+ * its end (the watcher adopts whatever state it finds, it never fires
+ * on the state it slept through). Only a kernel info query is used: no
+ * GSP, no vblank, no GPU register. */
+static struct LaunchWatch s_lwatch;
+static uint32_t s_lnext_poll;
+static int s_lfail_logged, s_llines;
+#define LAUNCH_LOG_MAX 40
+
+static int appmem_used(uint32_t *out) {
+    s64 v = 0;
+    if (R_FAILED(svcGetSystemInfo(&v, 0, MEMREGION_APPLICATION)) || v < 0) return 0;
+    *out = (uint32_t)v;
+    return 1;
+}
+
+int launch_quiet_now(void) {
+    return launch_quiet_active(&g.quiet, now_ms());
+}
+
+void launch_poll(void) {
+    if (g.cfg.launch_quiet_ms <= 0) return;
+    uint32_t t = now_ms();
+    uint32_t used = 0;
+    if (g.quiet.set) {
+        if (launch_quiet_active(&g.quiet, t)) return;     /* window open: stay out */
+        if (launch_quiet_take_end(&g.quiet, t)) {
+            if (appmem_used(&used)) launch_watch_rebase(&s_lwatch, used);
+            s_lnext_poll = t + LAUNCH_POLL_MS;
+            slogf("3DSCAP QUIET end t=%lu app_used=%lu", (unsigned long)t, (unsigned long)used);
+        }
+        return;
+    }
+    if ((int32_t)(t - s_lnext_poll) < 0) return;
+    s_lnext_poll = t + LAUNCH_POLL_MS;
+    if (!appmem_used(&used)) {
+        if (!s_lfail_logged) {
+            s_lfail_logged = 1;
+            slogf("3DSCAP QUIET watch=off reason=appmem-unreadable");
+        }
+        return;
+    }
+    int primed = s_lwatch.primed;
+    int ev = launch_watch_step(&s_lwatch, used);
+    if (!primed)
+        slogf("3DSCAP QUIET watch=on signal=app-memory app_used=%lu app_up=%d launch_quiet_ms=%d",
+              (unsigned long)used, s_lwatch.app_up, g.cfg.launch_quiet_ms);
+    if (ev == LAUNCH_EV_APP_UP) {
+        if (launch_quiet_begin(&g.quiet, t, (uint32_t)g.cfg.launch_quiet_ms)) {
+            capture_launch_quiet((uint32_t)g.cfg.launch_quiet_ms);
+            slogf("3DSCAP QUIET begin t=%lu why=app-start app_used=%lu ms=%d",
+                  (unsigned long)t, (unsigned long)used, g.cfg.launch_quiet_ms);
+        }
+    } else if (ev == LAUNCH_EV_APP_DOWN && s_llines < LAUNCH_LOG_MAX) {
+        s_llines++;
+        slogf("3DSCAP QUIET app-exit t=%lu app_used=%lu", (unsigned long)t, (unsigned long)used);
+    }
+}
+
+/* The governor keeps no score while the module is idle: nothing was
+ * measured, so nothing may count as a clean (or a busy) second. */
+static void governor_hold_500ms(void) {
+    LightLock_Lock(&g.stats_lock);
+    g.busy_ticks_sub[0] = g.busy_ticks_sub[1] = 0;
+    g.send_lat_sum_ms = 0; g.send_lat_cnt = 0;
+    LightLock_Unlock(&g.stats_lock);
+    gov_qd_total_prev = g.queue_drops_total; gov_ab_total_prev = g.aborts_total;
+    gov_qd_tick_prev = gov_ab_tick_prev = 0;
+    gov_lat_sum_prev = gov_lat_cnt_prev = 0;
+}
+
 /* ---------------- thread helpers (round 6) ---------------- */
 static volatile int s_core_probe;
 static void core_probe_thread(void *arg) {
@@ -741,9 +824,9 @@ int main(void) {
 
     /* Start-up the sysmodule way (sysinit.c): no APT, no HID, a fixed
      * heap instead of every free byte of the shared BASE budget. */
-    slogf("3DSCAP CONFIG3 soc_buffer_kb=%d send_timeout_ms=%d transition_quiet_ms=%d module_core=%d heartbeat_ms=%d",
+    slogf("3DSCAP CONFIG3 soc_buffer_kb=%d send_timeout_ms=%d transition_quiet_ms=%d module_core=%d heartbeat_ms=%d launch_quiet_ms=%d",
           g.cfg.soc_buffer_kb, g.cfg.send_timeout_ms, g.cfg.transition_quiet_ms,
-          g.cfg.module_core, g.cfg.heartbeat_ms);
+          g.cfg.module_core, g.cfg.heartbeat_ms, g.cfg.launch_quiet_ms);
     slogf("3DSCAP SYSINIT appinit=srv,fs,sdmc apt=off hid=off heap=%lu linear=%lu commit_free_at_start=%lu commit_free_now=%lu reslimit=%s legacy_appinit=%s heap_greedy=%s",
           (unsigned long)g_sysinit.heap_size, (unsigned long)g_sysinit.linear_size,
           (unsigned long)g_sysinit.commit_free_at_start,
@@ -953,6 +1036,8 @@ int main(void) {
         HB(HB_MAIN, HBS_MAIN_FLUSH);
         sub_tick++;
         hb_accum_ms += 125;
+        const int quiet = launch_quiet_now();
+        if (quiet) hb_accum_ms = 0;          /* no heartbeat SD writes while idle */
         if (g.cfg.heartbeat && hb_accum_ms >= g.cfg.heartbeat_ms) {
             hb_accum_ms = 0;
             uint32_t fbf = 0, patf = 0;
@@ -970,7 +1055,7 @@ int main(void) {
         if (sub_tick < 4 && !g.shutdown_req) continue;
         sub_tick = 0;
         HB(HB_MAIN, HBS_MAIN_GOV);
-        if (!g.inert) governor_tick_500ms();
+        if (!g.inert) { if (quiet) governor_hold_500ms(); else governor_tick_500ms(); }
         log_flush();
         /* STATS windows start at connect: while no viewer is
          * connected the window and its accumulators are held at zero,

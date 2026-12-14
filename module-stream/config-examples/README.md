@@ -24,6 +24,8 @@ the module streams the synthetic test pattern exactly as before.
 | `31-ext-encode-core1.txt` | `3dscapture-ext.cxi` | encoder on core 1 |
 | `32-ext-encode-core2.txt` | `3dscapture-ext.cxi` | encoder on New 3DS core 2 |
 | `33-ext-workers-core1.txt` | `3dscapture-ext.cxi` | freeze A/B: all worker threads on core 1 |
+| `42-fb-bit31-launch-quiet.txt` | `3dscapture.cxi` | Black 2 start-up: step 15 + the launch hold-off written out (8 s) |
+| `43-fb-bit31-launch-quiet-max.txt` | `3dscapture.cxi` | Black 2 start-up, long version: 15 s hold-off, 3 s transition quiet, HB every 2 s |
 
 `tools/run_all_selftests.py` checks that every key here is one the
 module actually parses.
@@ -94,3 +96,40 @@ soc:U context).
 The log now has `3DSCAP BOOT`/`EARLY` first, a `3DSCAP THREAD` line per thread and a `3DSCAP CORE probe` line.
 Config 40 = old placement (core 0, normal encoder, fast polling).
 Config 41 = extra gentle (5 s quiet, 128 KiB soc buffer, HB every 2 s).
+
+## Round 7 keys (launch hold-off)
+
+On by default. The capture thread samples the size of the APPLICATION
+memory region every 40 ms (a kernel info query: no GSP, no vblank, no
+GPU register, works with or without a viewer and with any capture
+source). With no app running it is about 0; an app starting commits its
+memory in a few ms, long before its first frame. That "no app -> app"
+edge opens a quiet window; ordinary allocations inside a running game
+never do (2 MiB up / 512 KiB down hysteresis).
+
+While the window is open the module is fully idle: no framebuffer or
+GPU register reads, nothing encoded (a frame that was in flight is
+discarded without counting as a drop or abort, and its frame counter is
+handed back so the viewer sees no gap), capture and encoder threads
+asleep, network polled every 100 ms instead of 10-50 ms (queued frames
+still go out; discovery still answers), no heartbeat SD writes, and the
+governor keeps no score (nothing counts as a clean or busy second). The
+game's own networking is never touched; the module's own soc:U context
+is the only one it uses. It never registers a GSP vblank/interrupt
+queue or runs libctru's gfx/gsp event thread (`check_no_gsp_events.py`
+fails the build if that ever changes). At the end the capture side
+forgets the old layout, so the new game's screens are learned silently
+instead of triggering another settle + quiet.
+
+| Key | Values | What it does |
+|---|---|---|
+| `launch_quiet_ms` | 0..30000, default 8000 (0 = off) | how long the module stays idle after an app starts |
+
+Log lines: `3DSCAP QUIET watch=on signal=app-memory ...` (once),
+`3DSCAP QUIET begin t=... why=app-start app_used=... ms=...`,
+`3DSCAP QUIET end t=... app_used=...`, `3DSCAP QUIET app-exit ...`
+(first 40), and heartbeat stage `quiet` for the capture thread.
+Layout changes (screen format/stride) keep their own, shorter hold
+(`transition_quiet_ms`, default 2 s) as before; with the app-memory
+signal in place they are a backup for launches from inside the
+Homebrew Launcher, where no new process is created.

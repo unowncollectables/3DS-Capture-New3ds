@@ -83,6 +83,8 @@ def steps(console):
         [PY, "module-stream/check_rsf_diff.py"])
     add("every thread priority allowed by the exheader Priority",
         [PY, "module-stream/check_thread_prios.py"])
+    add("module never hooks GSP vblank/interrupt events",
+        [PY, "module-stream/check_no_gsp_events.py"])
     add("config-examples use real config keys",
         [PY, "module-stream/check_config_examples.py"])
     add("parse_capture_log --selftest",

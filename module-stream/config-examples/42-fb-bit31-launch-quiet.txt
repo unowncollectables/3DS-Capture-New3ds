@@ -1,0 +1,17 @@
+# Black 2 start-up clash (round 7): step 15 (hardened) plus the launch
+# hold-off, written out so it is visible. The module watches the
+# application memory region; when an app starts it goes fully idle for
+# launch_quiet_ms: no framebuffer reads, no encoding, no GPU register
+# reads, worker threads asleep, slow network polling (its own sockets
+# only; the game's networking is never touched), no heartbeat SD writes.
+# It uses no GSP vblank or other GSP event. Then it resumes by itself
+# (Witness shows the last frame until then, and an idle warning).
+# 8000 ms is also the built-in default; launch_quiet_ms=0 turns it off.
+# Test: start the module, open Witness (or not), launch Black 2, wait.
+capture_source=fb
+fb_method=bit31
+screens=both
+bottom_floor_fps=5
+fb_gpu_guard=on
+encode_prio=low
+launch_quiet_ms=8000

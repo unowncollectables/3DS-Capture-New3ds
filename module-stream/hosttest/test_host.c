@@ -26,6 +26,7 @@
 #include "probe.h"
 #include "governor.h"
 #include "jpeg_slice_encoder.h"
+#include "launch.h"
 
 /* Reference (original) synthetic renderer, symbols prefixed ref_. */
 void ref_capture_slice(int screen, int slice, uint32_t seq, uint8_t *out);
@@ -347,6 +348,50 @@ static void bench_jpeg_fast(void) {
            (t1 - t0) * 1000 / frames, (t2 - t1) * 1000 / frames);
 }
 
+
+static void test_launch(void) {
+    struct LaunchWatch w;
+    launch_watch_init(&w);
+    CHECK(launch_watch_step(&w, 0) == LAUNCH_EV_NONE, "first sample never fires");
+    CHECK(launch_watch_step(&w, 100u << 10) == LAUNCH_EV_NONE, "small allocation: no launch");
+    CHECK(launch_watch_step(&w, LAUNCH_APP_UP_BYTES - 1) == LAUNCH_EV_NONE, "just under the up threshold");
+    CHECK(launch_watch_step(&w, 40u << 20) == LAUNCH_EV_APP_UP, "app commits memory: launch");
+    CHECK(launch_watch_step(&w, 60u << 20) == LAUNCH_EV_NONE, "growth inside a running app is not a launch");
+    CHECK(launch_watch_step(&w, 1u << 20) == LAUNCH_EV_NONE, "a dip that stays above the down threshold is not an exit");
+    CHECK(launch_watch_step(&w, 60u << 20) == LAUNCH_EV_NONE, "...and the next rise is not a second launch");
+    CHECK(launch_watch_step(&w, 0) == LAUNCH_EV_APP_DOWN, "memory released: app exit");
+    CHECK(launch_watch_step(&w, 50u << 20) == LAUNCH_EV_APP_UP, "next app: launch again");
+    /* module started while an app was already running: no event */
+    launch_watch_init(&w);
+    CHECK(launch_watch_step(&w, 80u << 20) == LAUNCH_EV_NONE, "app already up at boot: no event");
+    CHECK(launch_watch_step(&w, 80u << 20) == LAUNCH_EV_NONE, "...and none after");
+    /* rebase adopts the state without an event */
+    launch_watch_init(&w);
+    launch_watch_step(&w, 0);
+    launch_watch_rebase(&w, 90u << 20);
+    CHECK(launch_watch_step(&w, 90u << 20) == LAUNCH_EV_NONE, "rebase onto a running app: no event");
+    CHECK(launch_watch_step(&w, 0) == LAUNCH_EV_APP_DOWN, "...then its exit is seen");
+
+    struct LaunchQuiet q = {0, 0};
+    CHECK(!launch_quiet_active(&q, 100), "closed by default");
+    CHECK(launch_quiet_begin(&q, 1000, 8000) == 1, "window opens");
+    CHECK(launch_quiet_active(&q, 1000) && launch_quiet_active(&q, 8999), "open through 8 s");
+    CHECK(!launch_quiet_active(&q, 9000), "closed at exactly launch_quiet_ms");
+    CHECK(launch_quiet_begin(&q, 2000, 3000) == 0, "a shorter request does not shrink it");
+    CHECK(launch_quiet_begin(&q, 2000, 8000) == 1 && launch_quiet_active(&q, 9999), "a longer one extends it");
+    CHECK(launch_quiet_begin(&q, 2000, 0) == 0, "0 ms = off");
+    CHECK(launch_quiet_take_end(&q, 5000) == 0, "no end while open");
+    CHECK(launch_quiet_take_end(&q, 10000) == 1, "end reported once");
+    CHECK(launch_quiet_take_end(&q, 10001) == 0 && !q.set, "...only once");
+    CHECK(launch_quiet_begin(&q, 0, 999999) == 1 && launch_quiet_active(&q, LAUNCH_QUIET_MAX_MS - 1) &&
+          !launch_quiet_active(&q, LAUNCH_QUIET_MAX_MS), "capped at LAUNCH_QUIET_MAX_MS");
+    /* clock wrap */
+    struct LaunchQuiet qw = {0, 0};
+    CHECK(launch_quiet_begin(&qw, 0xFFFFFF00u, 8000) == 1, "opens near the wrap");
+    CHECK(launch_quiet_active(&qw, 0xFFFFFFF0u) && launch_quiet_active(&qw, 100u) &&
+          !launch_quiet_active(&qw, 8000u), "wrap-safe");
+}
+
 int main(int argc, char **argv) {
     int bench = argc > 1 && strcmp(argv[1], "--bench") == 0;
     test_synth_identity();
@@ -357,6 +402,7 @@ int main(int argc, char **argv) {
     test_governor_recovery();
     test_jpeg_fast();
     test_bottom_fps();
+    test_launch();
     test_fb(&checks, &fails);
     if (bench) { bench_synth(); bench_jpeg(); bench_jpeg_fast(); bench_fb(); }
     printf("%s: %d checks, %d failed\n", fails ? "HOSTTEST FAIL" : "HOSTTEST PASS", checks, fails);

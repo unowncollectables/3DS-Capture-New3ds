@@ -201,6 +201,10 @@ void network_thread(void *arg) {
 
     int client = -1;
     for (;;) {
+        /* Launch hold-off: poll slowly while the module is idle. The
+         * module's own sockets only; the game's networking is never
+         * touched. Queued frames are still sent. */
+        const int quiet = launch_quiet_now();
         if (g.shutdown_req) {
             HB(HB_NET, HBS_NET_SHUTDOWN);
             /* Clean stop (srv 0x100): tell the viewer in-band before
@@ -347,12 +351,14 @@ void network_thread(void *arg) {
                 }
             } else {
                 HB(HB_NET, HBS_NET_IDLE);
-                /* 2 ms idle poll; poll_relax=on: 10 ms */
-                svcSleepThread(g.cfg.poll_relax ? 10000000ULL : 2000000ULL);
+                /* 2 ms idle poll; poll_relax=on: 10 ms; hold-off: 100 ms */
+                svcSleepThread(quiet ? 100000000ULL
+                                     : g.cfg.poll_relax ? 10000000ULL : 2000000ULL);
             }
         }
-        /* 10 ms accept poll; poll_relax=on: 50 ms */
-        if (client < 0) svcSleepThread(g.cfg.poll_relax ? 50000000ULL : 10000000ULL);
+        /* 10 ms accept poll; poll_relax=on: 50 ms; hold-off: 100 ms */
+        if (client < 0) svcSleepThread(quiet ? 100000000ULL
+                                             : g.cfg.poll_relax ? 50000000ULL : 10000000ULL);
     }
     HB(HB_NET, HBS_NET_EXIT);
     if (client >= 0) close(client);

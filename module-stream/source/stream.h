@@ -14,6 +14,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "launch.h"
+
 /* ---- PROTOCOL SS3.3 arena sizes ---- */
 #define SLICE_BUF_BYTES     38400u    /* 400 x 32 x RGB888 */
 #define STAGING_BYTES       163840u   /* MAX_PAYLOAD */
@@ -80,6 +82,9 @@ struct Config {
     /* Round 5 (Black 2 boots slowly / hangs with the module running): */
     int module_core;     /* module_core=1 (default: system core) | 0 (old: the app core) */
     int heartbeat_ms;    /* heartbeat_ms=250..5000, default 1000 (was 250) */
+    /* Round 7 (Black 2 start-up clash, frame rate): */
+    int launch_quiet_ms; /* launch_quiet_ms=0..30000, default 8000 (0 = off):
+                          * go fully idle this long after an app starts */
     int source_sd;       /* 1 if config.txt was read */
 };
 
@@ -96,7 +101,7 @@ enum { HB_MAIN = 0, HB_CAP, HB_ENC, HB_NET, HB_SRV, HB_THREADS };
 enum {
     HBS_NONE = 0,
     /* capture */ HBS_CAP_IDLE, HBS_CAP_NOCLIENT, HBS_CAP_PAUSED,
-                  HBS_CAP_PACE, HBS_CAP_DISPATCH,
+                  HBS_CAP_PACE, HBS_CAP_DISPATCH, HBS_CAP_QUIET,
     /* encode */  HBS_ENC_WAIT, HBS_ENC_OPEN, HBS_ENC_READ, HBS_ENC_JPEG,
                   HBS_ENC_FINISH, HBS_ENC_QUEUE, HBS_ENC_EXIT,
     /* net */     HBS_NET_SOCINIT, HBS_NET_PROBE, HBS_NET_ACCEPT,
@@ -179,6 +184,9 @@ struct Shared {
 
     uint64_t boot_tick;
 
+    /* launch hold-off (round 7): owned by the capture thread's watcher */
+    struct LaunchQuiet quiet;
+
     /* sleep_pause (review pass 2): set by the sleep watch thread */
     volatile int paused;
     uint32_t paused_ms_total;
@@ -189,6 +197,11 @@ extern struct Shared g;
 /* time helpers (main.c) */
 uint32_t now_ms(void);
 uint64_t now_tick(void);
+
+/* launch hold-off (main.c). launch_poll() is called by the capture
+ * thread every loop; launch_quiet_now() is read by every thread. */
+void launch_poll(void);
+int  launch_quiet_now(void);
 
 /* log (main.c): RAM ring, flushed by Supervisor only (ARCH SS2.1) */
 void slogf(const char *fmt, ...);

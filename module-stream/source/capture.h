@@ -128,6 +128,11 @@ uint32_t capture_layout_key(int screen, uint32_t fmt_reg);
  * starts or exits. */
 int capture_all_holding(void);
 void capture_guard_counters(uint32_t *skipped, uint32_t *mid_aborts);
+/* Launch hold-off (round 7): hold BOTH screens for ms (no register or
+ * pixel access, like a transition_quiet hold) and forget the learned
+ * geometry, so the first frame after the window is a fresh start and
+ * not a "layout change" that would start another settle + quiet. */
+void capture_launch_quiet(uint32_t ms);
 #define CAPTURE_SETTLE_MS       300u
 #define CAPTURE_BACKOFF_MIN_MS  250u
 #define CAPTURE_BACKOFF_MAX_MS  2000u

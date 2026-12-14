@@ -104,6 +104,20 @@ static void quiet_other(int screen) {
         }
     }
 }
+void capture_launch_quiet(uint32_t ms) {
+    if (!s_clock) return;
+    uint32_t until = s_clock() + ms;
+    for (int i = 0; i < 2; i++) {
+        struct ScreenState *o = &s_scr[i];
+        if (!o->holding || (int32_t)(until - o->hold_until) > 0) {
+            o->holding = 1;
+            o->hold_until = until;
+        }
+        o->have_geom = 0;
+        o->fail_streak = 0;
+        o->frame_fb = 0;
+    }
+}
 void capture_set_gpu_guard(int on) { s_gpu_guard = on ? 1 : 0; }
 void capture_guard_counters(uint32_t *skipped, uint32_t *mid_aborts) {
     *skipped = s_fb_skipped;

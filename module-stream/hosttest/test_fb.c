@@ -760,6 +760,52 @@ static void test_round1_guards(void) {
     capture_set_logger(NULL);
 }
 
+
+/* ---- round 7: launch hold-off at the capture layer ---- */
+static void test_launch_quiet_capture(void) {
+    capture_set_logger(tlog);
+    memset(&g_fake, 0, sizeof(g_fake));
+    g_fake.init_ret = FBM_BIT31;
+    fill565(fbA, 400, 0xF800);
+    fill565(fbBot, 320, 0xFFFF);
+    g_fake.latch[0] = latch_for(fbA, 400, 0x20000000);
+    g_fake.latch[1] = latch_for(fbBot, 320, 0x20119400);
+    fake_now = 5000;
+    capture_set_clock(fake_clock);
+    nlogs = 0;
+    capture_configure(CAPTURE_SOURCE_FB, FBM_BIT31, 0, FBSEL_OWN);
+    capture_init();
+    capture_slice_scaled(0, 0, 0, 0, outbuf);
+    capture_slice_scaled(1, 0, 0, 0, outbuf);
+    CHECK(all_px(outbuf, 320, 32, 255, 255, 255), "bottom live before the launch");
+    int l0 = g_fake.latch_calls[0], l1 = g_fake.latch_calls[1];
+    capture_launch_quiet(8000);
+    CHECK(capture_all_holding() == 1, "launch hold: both screens holding, capture thread starts no frames");
+    for (int i = 0; i < 20; i++) {
+        fake_now += 300;
+        capture_slice_scaled(0, 0, 1, 0, outbuf);
+        capture_slice_scaled(1, 0, 1, 0, outbuf);
+    }
+    CHECK(g_fake.latch_calls[0] == l0 && g_fake.latch_calls[1] == l1,
+          "no register or pixel access for the whole launch window (%d/%d extra latches)",
+          g_fake.latch_calls[0] - l0, g_fake.latch_calls[1] - l1);
+    /* the game's layout is different (new stride) -- it must be learned silently */
+    g_fake.latch[0].d.stride = 512;
+    g_fake.latch[1].d.stride = 512;
+    fake_now += 3000;                   /* 9000 ms since the launch: window over */
+    CHECK(capture_all_holding() == 0, "hold over after launch_quiet_ms");
+    nlogs = 0;
+    capture_slice_scaled(0, 0, 2, 0, outbuf);
+    capture_slice_scaled(1, 0, 2, 0, outbuf);
+    CHECK(g_fake.latch_calls[0] == l0 + 1 && g_fake.latch_calls[1] == l1 + 1, "reads resume after the window");
+    CHECK(log_count("kind=geometry") == 0, "new layout after a launch is learned, not a transition");
+    CHECK(capture_all_holding() == 0, "no second settle/quiet after the window");
+    capture_set_clock(NULL);
+    capture_configure(CAPTURE_SOURCE_PATTERN, FBM_AUTO, 0, FBSEL_OWN);
+    capture_init();
+    capture_set_logger(NULL);
+}
+
 void test_fb(int *checks, int *fails) {
     pchecks = checks; pfails = fails;
     test_fbconv();
@@ -769,4 +815,5 @@ void test_fb(int *checks, int *fails) {
     test_validate();
     test_burst_identity();
     test_round1_guards();
+    test_launch_quiet_capture();
 }

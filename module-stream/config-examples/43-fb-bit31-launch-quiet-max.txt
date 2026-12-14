@@ -1,0 +1,15 @@
+# Black 2 start-up clash, the long version: step 42 with a 15 s hold-off.
+# Use it if 42 still lets Black 2 trip: the module stays fully idle for
+# 15 s after an app starts (the stream is frozen on its last frame for
+# that long, then resumes by itself). Check capture.log for the lines
+#   3DSCAP QUIET begin ... why=app-start ...   and   3DSCAP QUIET end ...
+# to see when it started and ended.
+capture_source=fb
+fb_method=bit31
+screens=both
+bottom_floor_fps=5
+fb_gpu_guard=on
+encode_prio=low
+launch_quiet_ms=15000
+transition_quiet_ms=3000
+heartbeat_ms=2000

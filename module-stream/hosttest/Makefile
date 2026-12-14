@@ -10,7 +10,7 @@ SRC      = test_host.c test_fb.c fake_fbsrc.c ref_wrap.c \
            ../source/capture.c ../source/capture_synth.c ../source/fbconv.c \
            ../source/wire.c \
            ../source/crc32.c ../source/probe.c ../source/governor.c \
-           ../source/jpeg_slice_encoder.c
+           ../source/jpeg_slice_encoder.c ../source/launch.c
 
 .PHONY: test bench clean
 test: test_host

@@ -36,12 +36,32 @@ static void note_drop(int screen) {
     LightLock_Unlock(&g.stats_lock);
 }
 
+/* A job that was started but is not going to be sent (the launch
+ * hold-off opened under it): give back the frame counter and the
+ * DROP_BEFORE flag it consumed, so the viewer sees no gap and the
+ * governor sees no abort. Only the capture thread dispatches, and it
+ * does so only while the encoder is idle, so nothing else touched
+ * these since the dispatch. */
+static void discard_job(const struct Job *job) {
+    g.counter[job->screen] = job->counter;
+    if (job->drop_before) g.drop_pending[job->screen] = 1;
+}
+
 /* ---------------- Capture thread: pacing + job dispatch -------- */
 void capture_thread(void *arg) {
     (void)arg;
     uint32_t next_top = 0, next_bottom = 0, last_bottom_begin = 0;
     for (;;) {
         if (g.shutdown_req || g.inert) { HB(HB_CAP, HBS_CAP_IDLE); svcSleepThread(100000000ULL); continue; }
+        /* Launch hold-off: the watcher runs even with no viewer; while
+         * its window is open this thread does nothing but sleep. */
+        launch_poll();
+        if (launch_quiet_now()) {
+            HB(HB_CAP, HBS_CAP_QUIET);
+            svcSleepThread(100000000ULL);
+            next_top = 0;
+            continue;
+        }
         if (!g.client_connected) { HB(HB_CAP, HBS_CAP_NOCLIENT); svcSleepThread(50000000ULL); next_top = 0; continue; }
         /* sleep_pause: lid shut -> start no new frames; pacing restarts
          * from scratch on resume (no burst of catch-up frames). */
@@ -134,6 +154,11 @@ void encode_thread(void *arg) {
         LightEvent_Clear(&g.job_event);
         LightLock_Unlock(&g.job_lock);
         if (g.shutdown_req) break;
+        if (launch_quiet_now()) {        /* dispatched just before the window opened */
+            discard_job(&job);
+            g.encode_busy = 0;
+            continue;
+        }
 
         int screen = job.screen;
         int half = job.half;
@@ -164,11 +189,12 @@ void encode_thread(void *arg) {
             enc = jslice_open_opts(w, h, job.quality, g.staging,
                                    STAGING_BYTES, 0, g.cfg.jpeg_fast);
         }
-        int aborted = 0;
+        int aborted = 0, discard = 0;
         if (!enc) aborted = 1;
         size_t out_len = 0;
         for (int s = 0; s < nslices && !aborted; s++) {
             if (g.shutdown_req) { aborted = 1; break; }
+            if (launch_quiet_now()) { discard = 1; break; }   /* hold-off: stop reading now */
             uint64_t t0 = now_tick();
             HB(HB_ENC, HBS_ENC_READ);
             capture_slice_scaled(screen, s, job.counter, half,
@@ -182,13 +208,18 @@ void encode_thread(void *arg) {
                 s < nslices - 1) { aborted = 1; break; }    /* SS3.4.2 */
             svcSleepThread(0);                              /* SS3.5 yield */
         }
-        if (!aborted && enc) {
+        if (!aborted && !discard && enc) {
             uint64_t t0 = now_tick();
             HB(HB_ENC, HBS_ENC_FINISH);
             if (jslice_finish(enc, &out_len) != JSLICE_OK) aborted = 1;
             account_busy(t0);
         }
         if (enc && !reuse) jslice_close(enc);
+        if (discard) {                   /* not an abort, not a drop: just never happened */
+            discard_job(&job);
+            g.encode_busy = 0;
+            continue;
+        }
 
         /* enc_ms telemetry (was hard-coded 0 in the Shift 1 STATS
          * line): whole-frame capture+encode wall time per frame. */
