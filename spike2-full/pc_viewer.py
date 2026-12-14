@@ -19,12 +19,16 @@ A CRC mismatch only: discard that frame, count it corrupt, continue
 Usage: pc_viewer.py <console-ip> [--port N] [--scale 1|2|3] [--no-probe]
        pc_viewer.py --probe <console-ip> | --selftest      (see --help)
 """
-import io, socket, struct, sys, threading, time, zlib
+import io, os, socket, struct, sys, threading, time, zlib
 
 try:
     from PIL import Image
 except ImportError:
     Image = None
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from viewer_extras import (MjpegHub, Recorder, help_text,  # noqa: E402
+                           load_settings, save_settings, settings_path)
 
 TCP_PORT = 39733
 UDP_PORT = 39734
@@ -215,12 +219,17 @@ def display_ppm(rgb, w, h, scale=2):
         w, h = w * scale, h * scale
     return b"P6\n%d %d\n255\n" % (w, h) + rgb
 
-def receiver(sock, out_q, stop):
+def receiver(sock, out_q, stop, sinks=()):
     """Socket thread: read + decode frames, hand ready PPM bytes (or a
-    final status string) to the Tk thread through `out_q`. The Tk
+    final status string) to the Tk thread through out_q. The Tk
     thread never blocks on the network, so the window stays
-    responsive and closes cleanly even when the console goes quiet."""
+    responsive and closes cleanly even when the console goes quiet.
+    sinks: callables sink(sid, jpeg_payload, w, h, rgb) run here for
+    every good frame (recording, the OBS HTTP hub), so they see every
+    frame even when the window is busy. A failing sink is reported
+    once and dropped; it never stops the stream."""
     stats = {"last": {}, "dropped": {0: 0, 1: 0}, "corrupt": 0}
+    sinks = list(sinks)
     try:
         while not stop.is_set():
             try:
@@ -240,12 +249,25 @@ def receiver(sock, out_q, stop):
                     stats["corrupt"] += 1
                 else:
                     sid = hdr["screen_id"]
+                    for sink in list(sinks):
+                        try:
+                            sink(sid, payload, hdr["width"], hdr["height"], rgb)
+                        except Exception as e:   # noqa: BLE001 -- isolate sinks
+                            sinks.remove(sink)
+                            out_q.put(("note", f"output stopped: {type(e).__name__}: {e}"))
                     drgb, dw, dh = upscale_to_display(
                         rgb, sid, hdr["width"], hdr["height"])
-                    out_q.put(("frame", sid, drgb, dw, dh,
-                               hdr["resolution_label"], len(payload)))
-            out_q.put(("stats", dict(stats["last"]), dict(stats["dropped"]),
-                       stats["corrupt"]))
+                    if out_q is not None:
+                        try:
+                            out_q.put_nowait(("frame", sid, drgb, dw, dh,
+                                              hdr["resolution_label"], len(payload)))
+                        except Exception:   # noqa: BLE001 -- full: UI is behind, skip
+                            pass
+            try:
+                out_q.put_nowait(("stats", dict(stats["last"]), dict(stats["dropped"]),
+                                  stats["corrupt"]))
+            except Exception:   # noqa: BLE001 -- full: the next one will do
+                pass
     except (OSError, ConnectionError, DesyncError, RuntimeError) as e:
         if not stop.is_set():
             out_q.put(("end", f"{type(e).__name__}: {e}"))
@@ -278,9 +300,47 @@ def save_screenshot(images, prefix=None):
         paths.append(path)
     return paths
 
-def view(ip, port=None, scale=2, use_probe=True, timeout=10.0, layout="stacked"):
-    import queue
-    import tkinter as tk
+class Outputs:
+    """Recording + HTTP hub shared by the window and headless modes."""
+
+    def __init__(self, http_port=None, http_bind="127.0.0.1", record_fps=30,
+                 record_dir="."):
+        self.hub = MjpegHub(http_bind, http_port) if http_port is not None else None
+        self.rec = None
+        self.record_fps, self.record_dir = record_fps, record_dir
+        self.lock = threading.Lock()
+
+    def sink(self, sid, payload, w, h, rgb):
+        if self.hub:
+            self.hub.publish(sid, payload)
+        with self.lock:
+            rec = self.rec
+        if rec:
+            rec.add(sid, payload, w, h, rgb)
+
+    def toggle_record(self):
+        """Start or stop; returns a status message."""
+        with self.lock:
+            rec, self.rec = self.rec, None
+            if rec is None:
+                prefix = os.path.join(self.record_dir,
+                                      time.strftime("3dscap-%Y%m%d-%H%M%S"))
+                self.rec = Recorder(prefix, fps=self.record_fps)
+                return "recording to %s-*.avi (r to stop)" % prefix
+        paths = rec.close()
+        return ("saved " + ", ".join(paths)) if paths else "recording stopped (no frames)"
+
+    def recording(self):
+        return self.rec is not None
+
+    def close(self):
+        msg = self.toggle_record() if self.recording() else None
+        if self.hub:
+            self.hub.close()
+        return msg
+
+
+def connect(ip, port=None, use_probe=True, timeout=10.0):
     if port is None:
         port = TCP_PORT
         if use_probe:
@@ -288,40 +348,138 @@ def view(ip, port=None, scale=2, use_probe=True, timeout=10.0, layout="stacked")
             if found: port = found[0]
     sock = socket.create_connection((ip, port), timeout=timeout)
     sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-    sock.settimeout(1.0)   # short, so the receiver can notice `stop`
-    root = tk.Tk(); root.title("witnesscast-spike2-full viewer (WCF2)")
+    sock.settimeout(1.0)   # short, so the receiver can notice stop
+    return sock, port
+
+
+def headless(ip, outputs, port=None, use_probe=True, timeout=10.0, duration=None):
+    """No window: stream into the outputs (HTTP hub and/or recording)
+    until Ctrl+C, the console ends the stream, or duration seconds."""
+    import queue
+    sock, port = connect(ip, port, use_probe, timeout)
+    out_q = queue.Queue()
+    stop = threading.Event()
+    t = threading.Thread(target=receiver, args=(sock, out_q, stop, [outputs.sink]), daemon=True)
+    t.start()
+    t0 = time.time(); frames = 0; reason = "stopped"
+    try:
+        while True:
+            try:
+                item = out_q.get(timeout=0.5)
+            except queue.Empty:
+                item = None
+            if item and item[0] == "frame": frames += 1
+            elif item and item[0] == "end": reason = item[1]; break
+            elif item and item[0] == "note": print(item[1])
+            if duration is not None and time.time() - t0 >= duration: break
+    except KeyboardInterrupt:
+        pass
+    stop.set()
+    try: sock.close()
+    except OSError: pass
+    t.join(2.0)
+    msg = outputs.close()
+    print(f"headless: {frames} frames in {time.time() - t0:.1f} s ({reason})")
+    if msg: print(msg)
+    return 0
+
+
+def view(ip, port=None, scale=2, use_probe=True, timeout=10.0, layout="stacked",
+         outputs=None, obs=False, borderless=False, geometry=None, record=False,
+         test_keys=None):
+    """The window. Keys: see viewer_extras.HELP_LINES (h in the window).
+    Returns the settings to remember (layout, geometry)."""
+    import queue
+    import tkinter as tk
+    outputs = outputs or Outputs()
+    sock, port = connect(ip, port, use_probe, timeout)
+    root = tk.Tk(); root.title("3DS Capture viewer")
+    root.configure(bg="black")
+    if borderless:
+        root.overrideredirect(True)
+    if obs or borderless:
+        root.resizable(False, False)
+    if geometry:
+        try:
+            # position only in OBS/borderless mode: the size is fixed
+            root.geometry(geometry if not (obs or borderless) else
+                          "+" + geometry.split("+", 1)[1] if "+" in geometry else geometry)
+        except tk.TclError:
+            pass
+    screens = tk.Frame(root, bg="black"); screens.pack()
     labels = {}
-    screens = tk.Frame(root); screens.pack()
+    state = {"layout": layout, "clean": obs, "help": False}
     for sid in (0, 1):
         name, w, h = SCREENS[sid]
         img = tk.PhotoImage(width=w * scale, height=h * scale)
-        lbl = tk.Label(screens, image=img, text=name, compound="top")
-        lbl.pack(side="left" if layout == "side" else "top", anchor="n")
+        lbl = tk.Label(screens, image=img, text=name, compound="top", bg="black",
+                       fg="gray70", bd=0, highlightthickness=0)
+        lbl.image = img
         labels[sid] = lbl
-    status = tk.Label(root, text="connecting...", anchor="w", font=("TkFixedFont", 9))
-    status.pack(fill="x")
-    tk.Label(root, text="s = save PNG screenshot   q / Esc = quit", anchor="w",
-             font=("TkFixedFont", 8), fg="gray40").pack(fill="x")
+    def place_screens():
+        for sid in (0, 1):
+            labels[sid].pack_forget()
+        for sid in (0, 1):
+            labels[sid].pack(side="left" if state["layout"] == "side" else "top", anchor="n")
+            labels[sid].configure(compound="none" if state["clean"] else "top")
+    place_screens()
+    status = tk.Label(root, text="connecting... (h = help)", anchor="w", font=("TkFixedFont", 9))
+    keys = tk.Label(root, text="h = help   s = screenshot   r = record   q / Esc = quit",
+                    anchor="w", font=("TkFixedFont", 8), fg="gray40")
+    helpbox = tk.Label(root, text=help_text(), justify="left", anchor="w",
+                       font=("TkFixedFont", 9), bg="#202020", fg="white", padx=8, pady=6)
+    def place_bars():
+        for wdg in (status, keys, helpbox): wdg.pack_forget()
+        if state["help"]: helpbox.pack(fill="x")
+        if not state["clean"]:
+            status.pack(fill="x"); keys.pack(fill="x")
+    place_bars()
     latest = {}
     out_q = queue.Queue(maxsize=8)
     stop = threading.Event()
-    threading.Thread(target=receiver, args=(sock, out_q, stop), daemon=True).start()
+    threading.Thread(target=receiver, args=(sock, out_q, stop, [outputs.sink]),
+                     daemon=True).start()
+    if record:
+        status.configure(text=outputs.toggle_record())
     st = {"n": {0: 0, 1: 0}, "t": time.time(), "last": {}, "dropped": {0: 0, 1: 0},
-          "corrupt": 0, "res": {}, "bytes": 0, "last_frame": None}
+          "corrupt": 0, "res": {}, "bytes": 0, "last_frame": None, "note": None}
+    result = {"layout": layout, "geometry": None}
     def on_close():
+        result["layout"] = state["layout"]
+        try: result["geometry"] = root.geometry()
+        except tk.TclError: pass
         stop.set()
         try: sock.close()
         except OSError: pass
+        msg = outputs.close()
+        if msg: print(msg)
         root.destroy()
     root.protocol("WM_DELETE_WINDOW", on_close)
+    def note(text):
+        st["note"] = (text, time.time())
+        status.configure(text=text)
+        if state["clean"]: root.title("3DS Capture viewer -- " + text)
     def on_key(ev):
-        if ev.keysym in ("q", "Escape"):
+        k = ev.keysym
+        if k in ("q", "Escape"):
             on_close()
-        elif ev.keysym == "s" and latest:
+        elif k == "s" and latest:
             try:
-                status.configure(text="saved " + ", ".join(save_screenshot(latest)))
+                note("saved " + ", ".join(save_screenshot(latest)))
             except OSError as e:
-                status.configure(text=f"screenshot failed: {e}")
+                note(f"screenshot failed: {e}")
+        elif k == "r":
+            try:
+                note(outputs.toggle_record())
+            except OSError as e:
+                note(f"recording failed: {e}")
+        elif k == "h":
+            state["help"] = not state["help"]; place_bars()
+        elif k == "l":
+            state["layout"] = "side" if state["layout"] == "stacked" else "stacked"
+            place_screens()
+        elif k == "o":
+            state["clean"] = not state["clean"]; place_screens(); place_bars()
     root.bind("<Key>", on_key)
     def pump():
         newest = {}
@@ -330,8 +488,10 @@ def view(ip, port=None, scale=2, use_probe=True, timeout=10.0, layout="stacked")
                 item = out_q.get_nowait()
                 if item[0] == "frame": newest[item[1]] = item
                 elif item[0] == "stats": st["last"], st["dropped"], st["corrupt"] = item[1:]
+                elif item[0] == "note": note(item[1])
                 elif item[0] == "end":
-                    root.title(f"witnesscast-spike2-full -- disconnected ({item[1]})")
+                    root.title(f"3DS Capture viewer -- disconnected ({item[1]})")
+                    status.configure(text=f"disconnected: {item[1]}   (q to close)")
                     return
         except queue.Empty:
             pass
@@ -346,16 +506,28 @@ def view(ip, port=None, scale=2, use_probe=True, timeout=10.0, layout="stacked")
         if now - st["t"] >= 1.0:
             dt = now - st["t"]
             res = "; ".join(st["res"][s] for s in sorted(st["res"])) or "no frames yet"
-            root.title(f"3DS Capture viewer {ip} -- top {st['n'][0]/dt:.1f} fps "
+            rec = " [REC]" if outputs.recording() else ""
+            root.title(f"3DS Capture viewer {ip}{rec} -- top {st['n'][0]/dt:.1f} fps "
                        f"bottom {st['n'][1]/dt:.1f} fps res: {res}")
             idle = None if st["last_frame"] is None else now - st["last_frame"]
-            status.configure(text=format_status(
-                {k: v / dt for k, v in st["n"].items()}, st["bytes"] * 8 / 1000.0 / dt,
-                st["dropped"], st["corrupt"], st["res"], idle))
+            if st["note"] is None or now - st["note"][1] > 4.0:
+                status.configure(text=format_status(
+                    {k: v / dt for k, v in st["n"].items()}, st["bytes"] * 8 / 1000.0 / dt,
+                    st["dropped"], st["corrupt"], st["res"], idle) + rec)
             st["n"] = {0: 0, 1: 0}; st["t"] = now; st["bytes"] = 0
         root.after(15, pump)
+    if test_keys:   # tools/viewer_gui_smoke.py: press keys once frames flow
+        pending = list(test_keys)
+        def press():
+            if not latest:
+                root.after(100, press); return
+            k = pending.pop(0)
+            on_key(type("Ev", (), {"keysym": k})())
+            if pending: root.after(300, press)
+        root.after(300, press)
     root.after(15, pump); root.mainloop()
     stop.set()
+    return result
 
 # ---------------- selftest ----------------
 def synthetic_rgb(screen_id, seq, dims=None):
@@ -389,6 +561,139 @@ def encode_jpeg(img):
     buf = io.BytesIO()
     img.save(buf, "JPEG", quality=QUALITY, subsampling=2)  # 4:2:0 per PROTOCOL S4
     return buf.getvalue()
+
+def selftest_extras(outdir):
+    """Review pass 3: settings, AVI recording, OBS HTTP hub, sinks,
+    headless end-to-end. Returns a short summary string."""
+    import json
+    import shutil
+    import subprocess
+    import tempfile
+    import urllib.error
+    import urllib.request
+    import viewer_extras as vx
+    tmp = tempfile.mkdtemp(prefix="3dscap-viewer-")
+    try:
+        # settings: round trip, unknown keys dropped, corrupt -> {}
+        sp = os.path.join(tmp, "cfg", "viewer.json")
+        assert vx.load_settings(sp) == {}
+        assert vx.save_settings({"ip": "192.168.1.50", "layout": "side", "bogus": 1}, sp) == sp
+        vx.save_settings({"scale": 3, "port": None}, sp)
+        assert vx.load_settings(sp) == {"ip": "192.168.1.50", "layout": "side", "scale": 3}
+        with open(sp, "w") as f: f.write("{not json")
+        assert vx.load_settings(sp) == {}
+        os.environ["THREEDSCAP_VIEWER_SETTINGS"] = sp
+        assert vx.settings_path() == sp
+        del os.environ["THREEDSCAP_VIEWER_SETTINGS"]
+
+        # AVI: constant-rate timing, gap fill, half-res upscale, readback
+        top = [encode_jpeg(synthetic_rgb(0, i)) for i in range(3)]
+        bot_img = synthetic_rgb(1, 0, dims=(160, 120))
+        bot_half = encode_jpeg(bot_img)
+        bot_half_rgb = bot_img.convert("RGB").tobytes()
+        rec = vx.Recorder(os.path.join(tmp, "rec"), fps=30)
+        rec.add(0, top[0], 400, 240, now=10.0)
+        rec.add(0, top[1], 400, 240, now=10.1)     # due: 4 frames (2 repeats)
+        rec.add(0, top[2], 400, 240, now=10.11)    # same slot: not written
+        rec.add(1, bot_half, 160, 120, bot_half_rgb, now=10.0)
+        paths = rec.close()
+        assert [os.path.basename(x) for x in paths] == ["rec-top.avi", "rec-bottom.avi"], paths
+        w, h, fps, frames = vx.read_avi(paths[0])
+        assert (w, h, fps, len(frames)) == (400, 240, 30, 4), (w, h, fps, len(frames))
+        assert frames[0] == top[0] and frames[1] == top[0] and frames[3] == top[1], "gap fill order"
+        w, h, fps, frames = vx.read_avi(paths[1])
+        with Image.open(io.BytesIO(frames[0])) as im:
+            assert (w, h) == (320, 240) and im.size == (320, 240), "half-res upscaled"
+        ff = shutil.which("ffprobe")
+        ffprobe = "skipped"
+        if ff:
+            out = subprocess.run([ff, "-v", "error", "-count_frames", "-show_entries",
+                                  "stream=codec_name,width,height,nb_read_frames",
+                                  "-of", "json", paths[0]], capture_output=True, text=True,
+                                 timeout=30)
+            st = json.loads(out.stdout)["streams"][0]
+            assert st["codec_name"] == "mjpeg" and st["width"] == 400 and \
+                int(st["nb_read_frames"]) == 4, st
+            ffprobe = "ok"
+        # rollover before the AVI size limit
+        old_limit = vx.AVI_LIMIT
+        vx.AVI_LIMIT = 4096 + 3 * len(top[0])
+        try:
+            wr = vx.AviMjpegWriter(os.path.join(tmp, "roll.avi"), 400, 240, 30)
+            for i in range(8): wr.add(top[i % 3], now=float(i) / 30)
+            parts = wr.close()
+        finally:
+            vx.AVI_LIMIT = old_limit
+        assert len(parts) >= 2 and sum(len(vx.read_avi(x)[3]) for x in parts) == 8, parts
+
+        # OBS HTTP hub
+        hub = vx.MjpegHub("127.0.0.1", 0)
+        base = "http://127.0.0.1:%d" % hub.port
+        def get(path, n=None):
+            with urllib.request.urlopen(base + path, timeout=5) as r:
+                return r.status, r.headers.get("Content-Type"), (r.read(n) if n else r.read())
+        try:
+            try:
+                get("/bottom.jpg"); raise AssertionError("503 expected")
+            except urllib.error.HTTPError as e:
+                assert e.code == 503
+            hub.publish(0, top[1])
+            assert get("/top.jpg")[2] == top[1]
+            assert b"/top.mjpg" in get("/obs/top")[2] and b"Browser Source" in get("/")[2]
+            code, ctype, chunk = get("/top.mjpg", n=len(top[1]))
+            assert ctype.startswith("multipart/x-mixed-replace") and b"--3dscapframe" in chunk \
+                and top[1][:64] in chunk, ctype
+            try:
+                get("/nope"); raise AssertionError("404 expected")
+            except urllib.error.HTTPError as e:
+                assert e.code == 404
+        finally:
+            hub.close()
+
+        # receiver sinks: every frame reaches them; a failing sink is
+        # dropped with a note and the stream carries on
+        import queue
+        a, b2 = socket.socketpair()
+        a.settimeout(1.0)
+        seen = []
+        def bad_sink(*_a): raise ValueError("boom")
+        q = queue.Queue()
+        for i in range(3):
+            pl = top[i]; b2.sendall(build_header(0, i, pl, 1000 + i) + pl)
+        b2.sendall(build_header(0, 3, b"", 2000, FLAG_STREAM_END))
+        receiver(a, q, threading.Event(), [bad_sink, lambda *x: seen.append(x[0])])
+        items = []
+        while not q.empty(): items.append(q.get())
+        assert len(seen) == 3, seen
+        assert sum(1 for i in items if i[0] == "note") == 1
+        assert items[-1][0] == "end" or any(i[0] == "end" for i in items)
+        a.close(); b2.close()
+
+        # headless end-to-end: local fake console -> recording + hub
+        srv = socket.socket(); srv.bind(("127.0.0.1", 0)); srv.listen(1)
+        sport = srv.getsockname()[1]
+        def serve():
+            c, _ = srv.accept()
+            for i in range(6):
+                for sid in (0, 1):
+                    pl = encode_jpeg(synthetic_rgb(sid, i))
+                    c.sendall(build_header(sid, i, pl, 1000 + i * 33) + pl)
+                time.sleep(0.04)
+            c.sendall(build_header(0, 6, b"", 2000, FLAG_STREAM_END)); c.close(); srv.close()
+        threading.Thread(target=serve, daemon=True).start()
+        outs = Outputs(http_port=0, record_dir=tmp)
+        msg = outs.toggle_record()
+        assert msg.startswith("recording to"), msg
+        headless("127.0.0.1", outs, port=sport, use_probe=False, timeout=5, duration=10)
+        avis = sorted(x for x in os.listdir(tmp) if x.startswith("3dscap-") and x.endswith(".avi"))
+        assert len(avis) == 2, avis
+        nfr = [len(vx.read_avi(os.path.join(tmp, x))[3]) for x in avis]
+        assert all(n >= 1 for n in nfr), nfr
+        assert all(k in help_text() for k in ("h ", "s ", "r ", "l ", "o ", "q / Esc"))
+        return (f"settings=ok avi=ok ffprobe={ffprobe} avi_rollover={len(parts)}parts "
+                f"http=ok sinks=ok headless_avi_frames={nfr} help=ok")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 def selftest(pairs=10, corrupt_top_counter=5):
     assert Image is not None, "Pillow required"
@@ -560,6 +865,7 @@ def selftest(pairs=10, corrupt_top_counter=5):
     for path in shots:
         with Image.open(path) as im:
             assert im.size == (SCREENS[0][1], SCREENS[0][2]) or im.size == (SCREENS[1][1], SCREENS[1][2])
+    extras = selftest_extras(outdir)
     print(f"PASS selftest wcf2 packets={total_packets} header_parse=ok packing_vector=ok crc_vector=ok "
           f"crc_corrupt_dropped={corrupt} (top counter {corrupt_top_counter}, no crash, framing intact) "
           f"counters_top={good[0]} counters_bottom={good[1]} gap_top={gap_top} "
@@ -567,7 +873,7 @@ def selftest(pairs=10, corrupt_top_counter=5):
           f" half_res=6_frames_ok labels={half_labels} malformed_rejected={len(bad)}"
           f" f_p1_checks={fp1_checks} forged_end_rejected=1 genuine_end_ok=1"
           f" f_p2_checks={fp2_checks} gap_dropped={ac_dropped}"
-          f" status_line=ok screenshots={len(shots)}"
+          f" status_line=ok screenshots={len(shots)} extras=[{extras}]"
           f" artifacts={outdir}/selftest-top.ppm,{outdir}/selftest-bottom.ppm")
     return 0
 
@@ -575,30 +881,81 @@ def main(argv=None):
     import argparse
     ap = argparse.ArgumentParser(
         description="WCF2 viewer for the 3DS Capture streaming module.",
-        epilog="Needs Pillow (pip install -r requirements.txt) and Tk (bundled with python.org Python).")
-    ap.add_argument("ip", nargs="?", help="console IP address (omit with --selftest)")
+        epilog="Needs Pillow (pip install -r requirements.txt) and Tk (bundled with "
+               "python.org Python). In the window press h for the key list. The last "
+               "console IP, layout and window position are remembered in "
+               + settings_path() + " (--forget clears it).")
+    ap.add_argument("ip", nargs="?", help="console IP address (default: the last one used)")
     ap.add_argument("--selftest", action="store_true", help="run the built-in PC-side self-test and exit")
     ap.add_argument("--probe", action="store_true", help="send one unicast discovery probe to IP and exit")
     ap.add_argument("--port", type=int, help="TCP data port (default: from discovery, else 39733)")
     ap.add_argument("--no-probe", action="store_true", help="skip the discovery probe and connect straight to --port/39733")
-    ap.add_argument("--scale", type=int, choices=(1, 2, 3), default=2, help="window zoom factor (default 2)")
+    ap.add_argument("--scale", type=int, choices=(1, 2, 3), help="window zoom factor (default: last used, else 2)")
     ap.add_argument("--timeout", type=float, default=10.0, help="TCP connect timeout in seconds (default 10)")
-    ap.add_argument("--layout", choices=("stacked", "side"), default="stacked",
-                    help="stacked (like the console, default) or side-by-side screens")
+    ap.add_argument("--layout", choices=("stacked", "side"),
+                    help="stacked (like the console) or side-by-side (default: last used, else stacked)")
+    ap.add_argument("--record", action="store_true",
+                    help="start recording at once (r in the window toggles); one MJPEG .avi per screen")
+    ap.add_argument("--record-fps", type=int, default=30, help="recording frame rate (default 30)")
+    ap.add_argument("--record-dir", default=".", help="folder for recordings (default: current folder)")
+    ap.add_argument("--http", type=int, metavar="PORT", nargs="?", const=8090,
+                    help="serve the screens for OBS at http://127.0.0.1:PORT/ (default port 8090)")
+    ap.add_argument("--http-bind", default="127.0.0.1",
+                    help="address the HTTP server listens on (default 127.0.0.1 = this PC only)")
+    ap.add_argument("--obs", action="store_true",
+                    help="OBS mode: fixed-size window, black background, no status lines (o toggles)")
+    ap.add_argument("--borderless", action="store_true",
+                    help="no title bar or border (use with --obs; q / Esc still quits)")
+    ap.add_argument("--no-window", action="store_true",
+                    help="headless: no window, only --http and/or --record (Ctrl+C stops)")
+    ap.add_argument("--duration", type=float, help="headless: stop after N seconds")
+    ap.add_argument("--forget", action="store_true", help="delete the remembered settings and exit")
+    ap.add_argument("--test-keys", help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
     if a.selftest: return selftest()
-    if not a.ip: ap.error("console IP address required (or --selftest)")
+    if a.forget:
+        try: os.remove(settings_path()); print("forgot " + settings_path())
+        except FileNotFoundError: print("nothing saved")
+        return 0
+    saved = load_settings()
+    ip = a.ip or saved.get("ip")
+    if not ip: ap.error("console IP address required the first time (or --selftest)")
+    if not a.ip: print(f"using the last console IP {ip} (from {settings_path()})")
     if a.probe:
-        r = probe(a.ip)
-        print(r if r else f"not found: no WCFP! reply from {a.ip}:{UDP_PORT}")
+        r = probe(ip)
+        print(r if r else f"not found: no WCFP! reply from {ip}:{UDP_PORT}")
         return 0 if r else 1
     if Image is None:
         print("Pillow is required: pip install -r requirements.txt", file=sys.stderr); return 2
+    scale = a.scale or saved.get("scale") or 2
+    if scale not in (1, 2, 3): scale = 2
+    layout = a.layout or saved.get("layout") or "stacked"
+    if layout not in ("stacked", "side"): layout = "stacked"
+    if a.no_window and a.http is None and not a.record:
+        ap.error("--no-window needs --http and/or --record")
     try:
-        view(a.ip, port=a.port, scale=a.scale, use_probe=not a.no_probe, timeout=a.timeout,
-             layout=a.layout)
+        outputs = Outputs(a.http, a.http_bind, a.record_fps, a.record_dir)
     except OSError as e:
-        print(f"could not connect to {a.ip}: {e}", file=sys.stderr); return 1
+        print(f"could not start the HTTP server on {a.http_bind}:{a.http}: {e}", file=sys.stderr)
+        return 1
+    if outputs.hub:
+        print(f"OBS / browser: http://127.0.0.1:{outputs.hub.port}/  "
+              f"(Browser Source: http://127.0.0.1:{outputs.hub.port}/obs/top)")
+    try:
+        if a.no_window:
+            if a.record: print(outputs.toggle_record())
+            save_settings({"ip": ip, "port": a.port})
+            return headless(ip, outputs, port=a.port, use_probe=not a.no_probe,
+                            timeout=a.timeout, duration=a.duration)
+        res = view(ip, port=a.port, scale=scale, use_probe=not a.no_probe, timeout=a.timeout,
+                   layout=layout, outputs=outputs, obs=a.obs, borderless=a.borderless,
+                   geometry=saved.get("geometry"), record=a.record,
+                   test_keys=a.test_keys.split(",") if a.test_keys else None)
+    except OSError as e:
+        outputs.close()
+        print(f"could not connect to {ip}: {e}", file=sys.stderr); return 1
+    save_settings({"ip": ip, "port": a.port, "scale": scale, "layout": res["layout"],
+                   "geometry": res["geometry"]})
     return 0
 
 if __name__ == "__main__":

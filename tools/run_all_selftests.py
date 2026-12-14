@@ -39,6 +39,21 @@ def have_host_cc_jpeg():
     return "no jpeglib.h (install libjpeg-turbo dev headers)"
 
 
+def gui_runner():
+    """(prefix, skip_reason) for the Tk smoke test: a real display, or
+    xvfb-run on a headless Linux box; skipped when Tk is missing."""
+    try:
+        import tkinter  # noqa: F401
+    except ImportError:
+        return None, "tkinter not installed"
+    if os.name == "nt" or sys.platform == "darwin" or os.environ.get("DISPLAY"):
+        return [], None
+    xvfb = shutil.which("xvfb-run")
+    if xvfb:
+        return [xvfb, "-a"], None
+    return None, "no display and no xvfb-run"
+
+
 def devkitpro():
     dkp = os.environ.get("DEVKITPRO", "/opt/devkitpro")
     if not os.path.isdir(os.path.join(dkp, "devkitARM")):
@@ -90,6 +105,10 @@ def steps(console):
         add("%s pc_viewer --selftest" % tree,
             [PY, os.path.join(tree, "pc_viewer.py"), "--selftest"],
             needs=pillow if tree == "spike2-full" else None)
+    gui = gui_runner()
+    add("viewer GUI smoke (keys, recording, settings, OBS mode)",
+        (gui[0] if gui[0] else []) + [PY, "tools/viewer_gui_smoke.py"],
+        needs=pillow or gui[1], timeout=180)
     if console:
         dkp = devkitpro()
         for tree in ("module-stream", "module-probe", "module-probe2",

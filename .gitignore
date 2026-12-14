@@ -19,6 +19,9 @@ venv/
 discovery-state.json
 .wcapture-discovery-none.json
 *.ppm
+# Viewer recordings/screenshots (pc_viewer.py r / s keys).
+*.avi
+3dscap-*.png
 capture.log
 # Test-package payloads are assembled and verified locally, not stored.
 *.zip
