@@ -112,6 +112,16 @@ void capture_shutdown(void);             /* closes any fb session */
 typedef uint32_t (*capture_clock_fn)(void);
 void capture_set_clock(capture_clock_fn fn);
 void capture_set_gpu_guard(int on);      /* fb_gpu_guard=on, default off */
+/* transition_quiet_ms (default 0 = off): when either screen changes
+ * layout (an app starting or exiting), hold BOTH screens for this long
+ * -- no register or pixel reads at all -- instead of only the screen
+ * that changed. Needs the clock. */
+void capture_set_quiet_ms(uint32_t ms);
+/* The part of a framebuffer format register that changes the memory
+ * layout: pixel format (bits 0-2) and the row count class. Other bits
+ * (3D enable on a left-eye read, display-mode bits 8-9) do not move a
+ * pixel, so toggling them is not a geometry change. */
+uint32_t capture_layout_key(int screen, uint32_t fmt_reg);
 void capture_guard_counters(uint32_t *skipped, uint32_t *mid_aborts);
 #define CAPTURE_SETTLE_MS       300u
 #define CAPTURE_BACKOFF_MIN_MS  250u

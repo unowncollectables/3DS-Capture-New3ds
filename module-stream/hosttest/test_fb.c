@@ -278,10 +278,18 @@ static void test_capture_dispatch(void) {
     capture_counters(&nf, &np);
     CHECK(nf == 4 && np == 2, "counters fb=%u pattern=%u", nf, np);
 
-    /* 5. geometry change re-logs LIVE */
+    /* 5. geometry change re-logs LIVE -- but only a LAYOUT change: the
+     * 3D / display-mode bits alone do not move a pixel (hardware round
+     * 4: they were counted as geometry changes) */
     g_fake.latch[0].fmt_reg = FB_REG_FMT_3D | FB_FMT_RGB565;
     capture_slice_scaled(0, 0, 12, 0, outbuf);
-    CHECK(log_count("screen=top state=LIVE") == 3, "format change re-logged");
+    CHECK(log_count("screen=top state=LIVE") == 2, "3D bit alone is not a layout change");
+    g_fake.latch[0].fmt_reg = FB_REG_FMT_NORMAL | 0x300 | FB_FMT_RGB565;
+    capture_slice_scaled(0, 0, 12, 0, outbuf);
+    CHECK(log_count("screen=top state=LIVE") == 2, "display-mode bits alone are not a layout change");
+    g_fake.latch[0].fmt_reg = FB_REG_FMT_3D | FB_FMT_RGB5A1;
+    capture_slice_scaled(0, 0, 12, 0, outbuf);
+    CHECK(log_count("screen=top state=LIVE") == 3, "pixel-format change re-logged");
 
     /* 6. right eye requested: top only */
     memset(&g_fake, 0, sizeof(g_fake));
@@ -716,6 +724,32 @@ static void test_round1_guards(void) {
     CHECK(g_fake.latch_calls[0] == lc, "settle after a mid-frame abort");
     fake_now += 200; capture_slice_scaled(0, 0, 19, 0, outbuf);
     CHECK(all_px(outbuf, 400, 32, 0, 255, 0), "live again after it");
+
+    /* round 4: flip bits that do not change the layout (3D enable,
+     * display-mode bits 8-9) and double-buffer pa flips: no settle, no
+     * change line, still reading */
+    nlogs = 0;
+    fake_now += 1000;
+    g_fake.latch[0].fmt_reg |= 0x300;
+    capture_slice_scaled(0, 0, 20, 0, outbuf);
+    CHECK(all_px(outbuf, 400, 32, 0, 255, 0), "display-mode bit flip: still reading");
+    CHECK(log_count("kind=geometry") == 0, "display-mode bit flip: no geometry change");
+    g_fake.latch[0].pa = 0x18400000;
+    capture_slice_scaled(0, 0, 21, 0, outbuf);
+    CHECK(all_px(outbuf, 400, 32, 0, 255, 0) && log_count("kind=geometry") == 0, "double-buffer flip: no geometry change");
+
+    /* transition_quiet_ms: a real layout change on the top also holds
+     * the bottom (no reads at all) for the quiet time; off by default */
+    capture_set_quiet_ms(1500);
+    g_fake.latch[0].d.stride = 512;
+    fake_now += 1000;
+    capture_slice_scaled(0, 0, 22, 0, outbuf);         /* top changes -> settle + quiet */
+    int lc1 = g_fake.latch_calls[1];
+    fake_now += 400; capture_slice_scaled(1, 0, 22, 0, outbuf);
+    CHECK(g_fake.latch_calls[1] == lc1, "bottom held while the top transitions (quiet)");
+    fake_now += 1200; capture_slice_scaled(1, 0, 23, 0, outbuf);
+    CHECK(g_fake.latch_calls[1] > lc1, "bottom reads again after the quiet time");
+    capture_set_quiet_ms(0);
 
     capture_set_clock(NULL);
     capture_set_gpu_guard(0);

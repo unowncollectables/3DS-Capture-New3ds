@@ -283,7 +283,13 @@ const char *fbsrc_revalidate(int screen, const struct FbLatch *l) {
     if (!gpu_ok()) return "gpu-off";
     struct RegSnap r;
     snap_regs(screen, &r);
-    if (r.fmt != l->fmt_reg) return "fmt-changed";
+    /* Layout, not the raw register: pixel format and row class decide
+     * where every byte is; the 3D bit only matters while we are
+     * reading the right-eye buffer (it would then switch eyes). */
+    if (l->eye_right ? r.fmt != l->fmt_reg
+                     : ((r.fmt & 7u) != (l->fmt_reg & 7u) ||
+                        fbconv_rows(screen, r.fmt) != fbconv_rows(screen, l->fmt_reg)))
+        return "fmt-changed";
     if (r.stride != l->d.stride) return "stride-changed";
     return NULL;
 }

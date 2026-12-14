@@ -72,9 +72,27 @@ static int s_snap_full_logged;
 static capture_clock_fn s_clock;
 static int s_gpu_guard;
 static uint32_t s_fb_skipped, s_mid_aborts;
+static uint32_t s_quiet_ms;
 #define CHANGE_LINES_NOCLOCK 200
 
 void capture_set_clock(capture_clock_fn fn) { s_clock = fn; }
+void capture_set_quiet_ms(uint32_t ms) { s_quiet_ms = ms; }
+
+uint32_t capture_layout_key(int screen, uint32_t fmt_reg) {
+    return (fmt_reg & 7u) | ((uint32_t)fbconv_rows(screen, fmt_reg) << 4);
+}
+
+/* A layout change on one screen: with transition_quiet_ms the OTHER
+ * screen holds too (an app start/exit changes both together). */
+static void quiet_other(int screen) {
+    if (!s_clock || !s_quiet_ms) return;
+    struct ScreenState *o = &s_scr[screen ? 0 : 1];
+    uint32_t until = s_clock() + s_quiet_ms;
+    if (!o->holding || (int32_t)(until - o->hold_until) > 0) {
+        o->holding = 1;
+        o->hold_until = until;
+    }
+}
 void capture_set_gpu_guard(int on) { s_gpu_guard = on ? 1 : 0; }
 void capture_guard_counters(uint32_t *skipped, uint32_t *mid_aborts) {
     *skipped = s_fb_skipped;
@@ -236,20 +254,25 @@ static void begin_frame(int screen) {
     }
     st->fail_streak = 0;
     if (st->have_geom &&
-        (l.fmt_reg != st->geom_fmt || l.d.stride != st->geom_stride)) {
-        /* New owner or mode: let it settle before reading pixels. */
+        (capture_layout_key(screen, l.fmt_reg) != capture_layout_key(screen, st->geom_fmt) ||
+         l.d.stride != st->geom_stride)) {
+        /* New owner or mode: let it settle before reading pixels.
+         * Only a real layout change counts (pixel format, rows,
+         * stride); a flipped 3D or display-mode bit does not. */
         st->geom_fmt = l.fmt_reg;
         st->geom_stride = l.d.stride;
         st->geom_pa = l.pa;
         log_change(screen, l.pa, l.fmt_reg, l.d.stride, "geometry");
         if (s_clock) {
             start_hold(screen, CAPTURE_SETTLE_MS);
+            quiet_other(screen);
             s_fb_skipped++;
             s_pattern_frames++;
             return;
         }
     } else if (st->have_geom && l.pa != st->geom_pa) {
         st->geom_pa = l.pa;            /* plain flip or new buffer */
+        st->geom_fmt = l.fmt_reg;      /* keep the latest raw value */
     }
     if (!st->have_geom) {
         st->have_geom = 1;
@@ -270,8 +293,8 @@ static void begin_frame(int screen) {
     st->frame_fb = 1;
     s_fb_frames++;
     int geom_changed = st->live && st->logged_once &&
-        (l.fmt_reg != st->last_fmt_reg || l.d.stride != st->last_stride ||
-         l.eye_right != st->last_eye_right);
+        (capture_layout_key(screen, l.fmt_reg) != capture_layout_key(screen, st->last_fmt_reg) ||
+         l.d.stride != st->last_stride || l.eye_right != st->last_eye_right);
     st->last_fmt_reg = l.fmt_reg;
     st->last_stride = l.d.stride;
     st->last_eye_right = l.eye_right;
@@ -361,6 +384,7 @@ void capture_slice_scaled(int screen, int slice, uint32_t seq, int half,
                            st->latch.d.stride, rv);
                 st->have_geom = 0;     /* re-learn after the settle */
                 start_hold(screen, CAPTURE_SETTLE_MS);
+                quiet_other(screen);
                 note_transition(screen, 0, rv);
                 synth_slice_scaled(screen, slice, seq, half, out);
                 return;
