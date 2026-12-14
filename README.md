@@ -128,8 +128,16 @@ with none of them set the module behaves exactly as before):
 Details and the capture research: `docs/CAPTURE.md`.
 
 The viewer shows a status line (fps, kbit/s, drops, resolution, idle
-warning); `s` saves PNG screenshots, `--layout side` puts the screens
-side by side.
+warning). Keys: `h` help, `s` PNG screenshots, `r` record to MJPEG
+`.avi` (one per screen), `l` stacked/side-by-side, `o` clean mode,
+`q` quit. It remembers the last console IP, layout and window position.
+For OBS: `--http` serves `http://127.0.0.1:8090/obs/top` (Browser
+Source) and `/top.mjpg`; `--obs [--borderless]` gives a fixed,
+chrome-free window for Window Capture; `--no-window` runs headless.
+**Windows, start to finish: `docs/WINDOWS-QUICKSTART.md`.**
+**Ready-to-test SD card zip: `make sdpackage`** (both CXIs, launcher,
+configs, `3ds-capture/TESTING.txt`; built and checked with
+verify_package2 into `../3ds-capture-out/`).
 
 ## Layout
 

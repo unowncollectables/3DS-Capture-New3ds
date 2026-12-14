@@ -38,6 +38,11 @@ Swapping to the -ext build (steps 20-32) and back
   rename the ".default" one back. Only ONE .cxi with that name may be
   in luma/sysmodules/ at a time.
 
+PC side: on Windows follow docs/WINDOWS-QUICKSTART.md in the repo
+(install Python, pip install -r requirements.txt, run the viewer). In
+the viewer press h for keys; s saves screenshots, r records video --
+handy for reporting what a step looked like.
+
 The steps
 ---------
 00  00-default.txt  (either build)
