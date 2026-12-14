@@ -403,7 +403,6 @@ def main():
     check("COMBINED no logs at all -> SAFETY FIRST (O8-class)",
           sh["next_head"].startswith("SAFETY FIRST (O8-class)"))
     app_denied = S.write("app-probe.log", denied)
-    lau_ok_path = GOOD_LAU
     sh = S.run(app=app_denied, cap=missing, lau=lau_start_ok,
                spike=GOOD_SPIKE)
     check("COMBINED capture works is false + loader failure order: "
