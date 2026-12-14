@@ -24,7 +24,9 @@ addresses.
 - Frames are JPEG-encoded on the console in 32-line slices (no
   full-frame encode buffer) and streamed in the **WCF2** protocol
   (see `docs/PROTOCOL.md`) to a PC viewer; the Witness app's Capture
-  tab is the endgame viewer (`witness/` holds its capture modules).
+  tab is the viewer (`witness/` is the Witness app, now in this repo; the
+  3DS CAPTURE tab is `witness/wcapturetab.py`). Windows: double-click
+  `witness\INSTALL-CAPTURE.bat` once, then the **Witness (3DS Capture)** icon.
 - An adaptive quality ladder sheds frame rate and quality under
   pressure rather than ever spending more than its budget
   (≤1.5 MB of buffers, ≤25% of one core averaged over a second).
@@ -148,7 +150,7 @@ verify_package2 into `../3ds-capture-out/`).
 - `launcher/` — the one-tap Homebrew-Launcher launcher
 - `spike/`, `spike2-*/` — the staged proof apps (grab → transport →
   viewer)
-- `witness/` — the Witness app's capture modules (viewer side)
+- `witness/` — The Witness app (log receiver + the 3DS CAPTURE screen) and its capture modules
 - `tools/` — console simulators (+ reference parser), package safety
   verifiers, capture-log parser, session triage, encoder calibration,
   test fixtures, `run_all_selftests.py`

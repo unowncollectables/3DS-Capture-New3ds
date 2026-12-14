@@ -1,98 +1,90 @@
-# Windows quick start: the PC viewer
+# Windows quick start: Witness + 3DS Capture
 
-One page, start to finish. Everything here runs on your Windows PC;
-nothing needs admin rights except the Python installer.
+One page, start to finish. **No PowerShell, no commands.**
 
 ## 1. Install Python (once)
 
 1. Download Python 3.12 or newer from https://www.python.org/downloads/windows/
    (the normal "Windows installer (64-bit)").
-2. In the installer, tick **"Add python.exe to PATH"**, then
-   **Install Now**. Tk (the window toolkit the viewer uses) is included.
-3. Open a new **PowerShell** window and check: `python --version`.
+2. In the installer, tick **"Add python.exe to PATH"**, then **Install Now**.
+   (Tk, the window toolkit Witness uses, is included.)
 
-## 2. Get the project and its one dependency (once)
+## 2. Get the project (once)
 
-In PowerShell, in the folder where you keep the repo:
+Download the repo as a zip from GitHub (green **Code** button -> **Download
+ZIP**) and unzip it somewhere you'll keep it, or clone it if you already use
+Git. Keep the folder where it is; the shortcut points into it.
+
+## 3. Set up Witness (once)
+
+Double-click **`witness\INSTALL-CAPTURE.bat`**.
+
+It makes the Python environment, installs the one dependency (Pillow) and
+puts a **Witness (3DS Capture)** icon on your Desktop. That's the only setup.
+
+## 4. Use it
+
+1. On the 3DS: Homebrew Launcher -> `3dscapture-launcher` -> start the module.
+   Note the IP it shows.
+2. On the PC: double-click **Witness (3DS Capture)**, open the **3DS CAPTURE**
+   tab (or press Ctrl+4) and click **Find my 3DS**. If it can't find the
+   console, type the IP into the box and click **Connect**. The first time,
+   Windows asks if Python may use the network: allow **Private networks**.
+3. You'll see both screens live. Under them:
+
+| Button | Does |
+|---|---|
+| Screenshot | saves a PNG of each screen |
+| Record | starts / stops recording: one `.avi` per screen (plays in VLC, Movies & TV, editors) |
+| Stop / Disconnect | lets go of the console |
+| Open recordings folder | opens the folder screenshots and recordings go to |
+| Load capture.log... | reads the `capture.log` from the SD card and explains it in plain English |
+| Size | auto / 1x / 2x |
+| Share with OBS | see below |
+
+The IP is remembered after the first picture arrives. Tick **Look for the 3DS
+when Witness opens** in the SETTINGS tab if you want it to connect by itself.
+The same Witness window still does everything it always did (LIVE, SESSIONS,
+BUILDS...).
+
+## 5. Streaming into OBS
+
+Tick **Share with OBS** on the 3DS CAPTURE tab, then in OBS: Sources -> + ->
+**Browser** -> URL `http://127.0.0.1:8090/obs/top`, width 400, height 240 (add
+a second one with `/obs/bottom`, 320 x 240). Resize in OBS as you like.
+`http://127.0.0.1:8090/` in any browser shows both screens. The feed only
+listens on this PC.
+
+## 6. If something is wrong
+
+- "Looking for your 3DS..." never ends: wrong network (PC and 3DS must be on
+  the same Wi-Fi), module not started, or Windows Firewall blocked Python
+  (Windows Security -> Firewall -> Allow an app). Type the IP and Connect.
+- Banner says **Picture stopped**: the 3DS lid is shut with `sleep_pause=on`,
+  or the Wi-Fi dropped.
+- You see moving colour bars instead of the game: that is the test pattern
+  (the default, or real capture fell back). See `3ds-capture/TESTING.txt`
+  on the SD card, then click **Load capture.log...** and send me what it says
+  (or the file itself).
+- The tab shows "could not start": send the text shown there.
+
+## Advanced: the old stand-alone viewer
+
+Still there if you want it (command line; same Pillow venv):
+
+    .venv\Scripts\python spike2-full\pc_viewer.py 192.168.1.50
+
+Keys: h help, s screenshots, r record, l layout, o clean mode, q quit. Options
+(`--help` lists all): `--scale`, `--layout side`, `--record`, `--http`
+(OBS), `--obs` (window capture). Run with no IP from a shortcut and it asks
+for the IP in a pop-up.
+
+## Manual install (if you prefer commands)
 
     git clone https://github.com/unowncollectables/3DS-Capture-New3ds.git
     cd 3DS-Capture-New3ds
     python -m venv .venv
-    .venv\Scripts\activate
-    pip install -r requirements.txt
+    .venv\Scripts\pip install -r requirements.txt
+    .venv\Scripts\pythonw witness\witness.pyw
 
-(If PowerShell refuses to run activate, run once:
-`Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.)
-The only dependency is Pillow. Check everything works without a console:
-
-    python spike2-full\pc_viewer.py --selftest
-
-It should end with a line starting `PASS selftest`.
-
-## 3. Run the viewer
-
-Every time: open PowerShell in the repo folder, then
-
-    .venv\Scripts\activate
-    python spike2-full\pc_viewer.py 192.168.1.50
-
-using your console's IP (shown by the launcher, or in your router's
-device list). The console and PC must be on the same Wi-Fi/network.
-The first time Windows asks whether Python may use the network: allow
-**Private networks**.
-
-After the first run the IP is remembered, so next time just:
-
-    python spike2-full\pc_viewer.py
-
-The layout (stacked / side by side), zoom and window position are
-remembered too (in `%APPDATA%\3dscapture\viewer.json`;
-`--forget` clears it).
-
-## 4. Keys in the viewer window
-
-| Key | Does |
-|---|---|
-| h | show / hide the key list |
-| s | save a PNG screenshot of each screen (in the current folder) |
-| r | start / stop recording: one `.avi` per screen (plays in VLC, Movies & TV, editors) |
-| l | stacked <-> side by side |
-| o | clean mode: hide the status lines (for window capture) |
-| q / Esc | quit |
-
-Useful options (`--help` lists all): `--scale 1|2|3` zoom,
-`--layout side`, `--record` (start recording at once),
-`--record-dir D:\captures`, `--record-fps 30`.
-
-## 5. Streaming into OBS
-
-Two ways; pick one.
-
-**A. Browser Source (recommended).** Start the viewer with a local web
-server:
-
-    python spike2-full\pc_viewer.py --http
-
-In OBS: Sources -> + -> **Browser** -> URL
-`http://127.0.0.1:8090/obs/top`, width 400, height 240 (add a second one
-with `/obs/bottom`, 320 x 240). Resize/scale the sources in OBS as you
-like. `http://127.0.0.1:8090/` in any browser shows both screens and the
-links. Add `--no-window` to run without the viewer window at all (Ctrl+C
-stops). The server only listens on this PC unless you add
-`--http-bind 0.0.0.0`.
-
-**B. Window Capture.** Start `python spike2-full\pc_viewer.py --obs`
-(fixed size, black background, no status lines; add `--borderless`
-to drop the title bar, then q / Esc closes it). In OBS add a **Window
-Capture** of "3DS Capture viewer".
-
-## 6. If something is wrong
-
-- "could not connect": wrong IP, console not streaming yet, or the PC
-  firewall blocked Python (Windows Security -> Firewall -> Allow an app).
-- Status line says "no frames for N s": the lid is shut with
-  `sleep_pause=on`, or Wi-Fi dropped.
-- You see the moving colour bars instead of the game: that is the test
-  pattern (the default, or real capture fell back). See
-  `3ds-capture/TESTING.txt` on the SD card and send the
-  `3ds-capture/capture.log`.
+Self-test: `.venv\Scripts\python witness\witness.py --selftest`.

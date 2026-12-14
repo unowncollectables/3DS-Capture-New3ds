@@ -1,5 +1,57 @@
-# THE WITNESS — the app
+# THE WITNESS -- the app
 
+## New: the 3DS CAPTURE screen (v4.1)
+
+The Witness now has a **3DS CAPTURE** tab (fourth tab, Ctrl+4): your
+New 3DS's top and bottom screens, live, inside The Witness -- no
+separate viewer to run.
+
+- **Connect:** start the capture module on the 3DS, then click
+  **Find my 3DS** (it tries the last console that worked, then sweeps
+  your Wi-Fi). Or type the address the 3DS launcher shows and click
+  **Connect**. The address is remembered after the first real picture.
+- **Live view + status:** both screens at native size (2x when the window
+  is big enough, or pick 1x / 2x), a coloured state banner in the
+  Witness style, and a status line: fps per screen, kbps, dropped /
+  corrupt frames, quality rung, decoder.
+- **Buttons:** Screenshot (PNG of each screen), Record (one .avi per
+  screen, start/stop), Stop / Disconnect, Open recordings folder, and
+  **Load capture.log...** which reads the module's log from the SD card
+  and explains it in plain English (it runs the repo's
+  `tools/parse_capture_log.py`).
+- **OBS:** the "Share with OBS" tick serves the pictures on this PC only
+  (http://127.0.0.1:8090/obs/top and /obs/bottom).
+- **Never freezes:** pictures arrive and decode on background threads
+  (`wcapture.CaptureCore`); recordings are written by their own thread;
+  the log is parsed on a worker thread. The window only paints the newest
+  frame.
+
+Screenshots and recordings go to a `3ds-capture` folder inside the
+Witness captures folder (Settings > Captures folder).
+
+**Install on Windows with no command line:** unzip / clone the repo, then
+double-click `witness\INSTALL-CAPTURE.bat` once. It makes the Python
+environment (needs Python 3.12+ from python.org), installs Pillow and puts a
+**Witness (3DS Capture)** shortcut on the Desktop. From then on, double-click
+that. Step-by-step: `../docs/WINDOWS-QUICKSTART.md`.
+
+How it is put together (for developers):
+
+| File | What |
+|---|---|
+| `wcapturetab.py` | the screen: `CaptureController` (no Tk; receiver, stats, screenshot, record, OBS, log reader) + `CaptureTab` (the Tk view) |
+| `wcapture.py`, `wdiscovery.py`, `wsession.py`, `wfastdecode.py` | the WCF2 receiver, decoder and discovery (see `CAPTURE-MODULES.md`) |
+| `../spike2-full/viewer_extras.py` | AVI recorder + OBS feed, reused |
+| `../tools/parse_capture_log.py` | capture.log reader, reused |
+| `wselftest_capture.py` | headless selftest for the screen (drives the console simulator) |
+| `../tools/witness_capture_ui_smoke.py` | real-window smoke test (needs a display / xvfb) |
+
+Test it: `python witness.py --selftest` (headless; runs the screen against
+`tools/console_simulator2.py`) or `make test` from the repo root.
+
+Not yet proven on real hardware: nothing here has talked to an actual 3DS.
+
+---
 **Run it:** unzip anywhere → double-click `INSTALL.bat` once (or right-click `install-shortcut.ps1` → "Run with PowerShell") → double-click the **The Witness** shortcut on your Desktop or Start Menu, forever after. It opens as a window — no console, no terminal left hanging.
 
 Leave it running before you launch a game on the console: every
