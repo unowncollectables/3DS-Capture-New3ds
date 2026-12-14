@@ -106,6 +106,10 @@ void encode_thread(void *arg) {
     int cached_w[2] = {0, 0}, cached_h[2] = {0, 0};
     for (;;) {
         LightEvent_Wait(&g.job_event);
+        /* Shutdown (main signals job_event, then joins this thread
+         * before closing the capture source): exit, never start a
+         * frame. */
+        if (g.shutdown_req) break;
         /* Take the job, mark busy and clear the wakeup in ONE critical
          * section (see capture_thread): otherwise capture could see
          * "not pending, not busy" between these steps and dispatch a
@@ -121,7 +125,7 @@ void encode_thread(void *arg) {
         g.encode_busy = 1;
         LightEvent_Clear(&g.job_event);
         LightLock_Unlock(&g.job_lock);
-        if (g.shutdown_req) { g.encode_busy = 0; continue; }
+        if (g.shutdown_req) break;
 
         int screen = job.screen;
         int half = job.half;
@@ -153,6 +157,7 @@ void encode_thread(void *arg) {
         if (!enc) aborted = 1;
         size_t out_len = 0;
         for (int s = 0; s < nslices && !aborted; s++) {
+            if (g.shutdown_req) { aborted = 1; break; }
             uint64_t t0 = now_tick();
             capture_slice_scaled(screen, s, job.counter, half,
                                  g.slice_buf[s & 1]);
@@ -230,4 +235,7 @@ void encode_thread(void *arg) {
         }
         g.encode_busy = 0;
     }
+    for (int i = 0; i < 2; i++)
+        if (cached[i]) jslice_close(cached[i]);
+    g.encode_busy = 0;
 }

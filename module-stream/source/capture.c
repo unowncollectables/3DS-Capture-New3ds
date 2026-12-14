@@ -24,9 +24,12 @@
 #include "fbsrc.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define MAX_TRANSITION_LOGS 40
+#define SUPPRESSED_SUMMARY_EVERY 1000
+#define SNAP_BYTES (200 * 120 * 3)   /* half-res top; see capture.h */
 
 static void nolog(const char *fmt, ...) { (void)fmt; }
 static capture_log_fn s_log = nolog;
@@ -51,10 +54,22 @@ struct ScreenState {
 };
 static struct ScreenState s_scr[2];
 static uint32_t s_fb_frames, s_pattern_frames, s_transitions;
+static uint32_t s_flips_mid;
+static int s_opt_flush, s_opt_snapshot;
+static uint8_t *s_snap;                /* fb_snapshot frame, lazily */
+static int s_snap_valid;               /* s_snap holds this frame */
+static int s_snap_full_logged;
 
 static const char *screen_name(int s) { return s ? "bottom" : "top"; }
 
 void capture_set_logger(capture_log_fn fn) { s_log = fn ? fn : nolog; }
+
+void capture_set_options(int cache_flush, int snapshot) {
+    s_opt_flush = cache_flush ? 1 : 0;
+    s_opt_snapshot = snapshot ? 1 : 0;
+}
+
+uint32_t capture_flips_mid(void) { return s_flips_mid; }
 
 void capture_configure(int source, int method, int eye_right, int select) {
     s_source = source == CAPTURE_SOURCE_FB ? CAPTURE_SOURCE_FB : CAPTURE_SOURCE_PATTERN;
@@ -66,14 +81,18 @@ void capture_configure(int source, int method, int eye_right, int select) {
 int capture_init(void) {
     memset(s_scr, 0, sizeof(s_scr));
     s_fb_frames = s_pattern_frames = s_transitions = 0;
+    s_flips_mid = 0;
+    s_snap_valid = 0;
+    s_snap_full_logged = 0;
     s_fb_ready = 0;
     s_fb_method = -1;
     s_init_info[0] = 0;
     if (s_source != CAPTURE_SOURCE_FB) return 0;
     s_fb_method = fbsrc_init(s_method, s_select, s_init_info, sizeof(s_init_info));
     s_fb_ready = s_fb_method > 0;
-    s_log("3DSCAP CAPTURE init source=fb %s eye=%s",
-          s_init_info, s_eye_right ? "right" : "left");
+    s_log("3DSCAP CAPTURE init source=fb %s eye=%s cache=%s snapshot=%s",
+          s_init_info, s_eye_right ? "right" : "left",
+          s_opt_flush ? "flush" : "off", s_opt_snapshot ? "on" : "off");
     if (!s_fb_ready)
         s_log("3DSCAP CAPTURE source=pattern reason=fb-unavailable");
     return 0;   /* falling back to the pattern is not a failure */
@@ -103,8 +122,18 @@ static void note_transition(int screen, int live, const char *reason) {
     st->live = live;
     s_transitions++;
     if (s_transitions > MAX_TRANSITION_LOGS) {
-        if (s_transitions == MAX_TRANSITION_LOGS + 1)
+        /* Capped so a flapping source cannot flood the log, but never
+         * silent for the rest of a long session: a summary every
+         * SUPPRESSED_SUMMARY_EVERY further transitions says it is
+         * still happening and what the latest state is. */
+        uint32_t sup = s_transitions - MAX_TRANSITION_LOGS;
+        if (sup == 1)
             s_log("3DSCAP CAPTURE transitions=%d further=suppressed", MAX_TRANSITION_LOGS);
+        else if (sup % SUPPRESSED_SUMMARY_EVERY == 0)
+            s_log("3DSCAP CAPTURE suppressed=%lu screen=%s state=%s reason=%s fb_frames=%lu pattern_frames=%lu",
+                  (unsigned long)sup, screen_name(screen),
+                  live ? "LIVE" : "FALLBACK", live ? "-" : reason,
+                  (unsigned long)s_fb_frames, (unsigned long)s_pattern_frames);
         return;
     }
     if (live) {
@@ -133,6 +162,15 @@ static void begin_frame(int screen) {
         s_pattern_frames++;
         return;
     }
+    if (s_opt_flush) {
+        const char *fw = fbsrc_cache_flush(&l);
+        if (fw) {
+            /* Reading without the flush is the default behaviour, so
+             * this is not a fallback: just say so once and stop. */
+            s_opt_flush = 0;
+            s_log("3DSCAP CAPTURE cache=off reason=%s", fw);
+        }
+    }
     st->latch = l;
     st->frame_fb = 1;
     s_fb_frames++;
@@ -152,16 +190,75 @@ static int first_line(int slice, int half) {
     return y0;
 }
 
+/* Tear detector: after the frame's pixels were read, is the same
+ * buffer still the displayed one? A changed address means the game
+ * flipped while we read (a likely tear). Counted, never acted on. */
+static void check_flip(int screen) {
+    struct FbLatch now;
+    if (fbsrc_latch(screen, screen == 0 && s_eye_right, &now) == NULL &&
+        now.pa != s_scr[screen].latch.pa)
+        s_flips_mid++;
+}
+
+/* fb_snapshot=on: convert the whole frame now, in one burst. */
+static void take_snapshot(int screen, int half) {
+    s_snap_valid = 0;
+    int w = capture_frame_width(screen, half);
+    if ((size_t)w * (size_t)capture_frame_height(screen, half) * 3 > SNAP_BYTES) {
+        if (!s_snap_full_logged) {
+            s_snap_full_logged = 1;
+            s_log("3DSCAP CAPTURE snapshot=half-only reason=full-res-frame bytes=%d",
+                  w * capture_frame_height(screen, half) * 3);
+        }
+        return;
+    }
+    if (!s_snap) {
+        s_snap = (uint8_t *)malloc(SNAP_BYTES);
+        if (!s_snap) {
+            s_opt_snapshot = 0;
+            s_log("3DSCAP CAPTURE snapshot=off reason=no-memory bytes=%d", SNAP_BYTES);
+            return;
+        }
+    }
+    struct ScreenState *st = &s_scr[screen];
+    int n = capture_slice_count(half);
+    for (int s = 0, y0 = 0; s < n; s++) {
+        int lines = capture_slice_lines_h(s, half);
+        if (fbconv_slice(&st->latch.d, w, half, y0, lines,
+                         s_snap + (size_t)y0 * (size_t)w * 3) != 0)
+            return;                    /* slices fall back individually */
+        y0 += lines;
+    }
+    s_snap_valid = 1;
+}
+
 void capture_slice_scaled(int screen, int slice, uint32_t seq, int half,
                           uint8_t *out) {
     if (screen != CAPTURE_SCREEN_BOTTOM) screen = CAPTURE_SCREEN_TOP;
-    if (slice == 0) begin_frame(screen);
     struct ScreenState *st = &s_scr[screen];
+    if (slice == 0) {
+        begin_frame(screen);
+        s_snap_valid = 0;
+        if (st->frame_fb && s_opt_snapshot) {
+            take_snapshot(screen, half);
+            if (s_snap_valid) check_flip(screen);
+        }
+    }
     if (st->frame_fb) {
         int w = capture_frame_width(screen, half);
-        if (fbconv_slice(&st->latch.d, w, half, first_line(slice, half),
-                         capture_slice_lines_h(slice, half), out) == 0)
+        int y0 = first_line(slice, half);
+        int lines = capture_slice_lines_h(slice, half);
+        int last = slice == capture_slice_count(half) - 1;
+        if (s_snap_valid) {
+            memcpy(out, s_snap + (size_t)y0 * (size_t)w * 3,
+                   (size_t)lines * (size_t)w * 3);
+            if (last) s_snap_valid = 0;
             return;
+        }
+        if (fbconv_slice(&st->latch.d, w, half, y0, lines, out) == 0) {
+            if (last) check_flip(screen);
+            return;
+        }
         /* Cannot happen with a latch fbsrc accepted; stay safe anyway. */
         st->frame_fb = 0;
         note_transition(screen, 0, "convert");
@@ -174,8 +271,11 @@ void capture_slice(int screen, int slice, uint32_t seq, uint8_t *out) {
 }
 
 void capture_shutdown(void) {
-    if (s_source == CAPTURE_SOURCE_FB) fbsrc_shutdown();
     s_fb_ready = 0;
+    if (s_source == CAPTURE_SOURCE_FB) fbsrc_shutdown();
+    free(s_snap);
+    s_snap = NULL;
+    s_snap_valid = 0;
 }
 
 uint64_t capture_checksum(int screen) {

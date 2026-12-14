@@ -371,6 +371,131 @@ static int decode(const uint8_t *buf, size_t len, int *w, int *h) {
     return 0;
 }
 
+/* ---- review pass 3: fb_cache, fb_snapshot, flip counter, log cap ---- */
+static uint8_t frameA[200 * 120 * 3], frameB[200 * 120 * 3];
+
+static void run_frame(int screen, int half, uint8_t *dst) {
+    int w = capture_frame_width(screen, half), y = 0;
+    for (int s = 0; s < capture_slice_count(half); s++) {
+        capture_slice_scaled(screen, s, 0, half, outbuf);
+        int lines = capture_slice_lines_h(s, half);
+        if (dst) memcpy(dst + (size_t)y * w * 3, outbuf, (size_t)lines * w * 3);
+        y += lines;
+    }
+}
+
+static void fb_setup(int flush, int snapshot) {
+    memset(&g_fake, 0, sizeof(g_fake));
+    g_fake.init_ret = FBM_BIT31;
+    fill565(fbA, 400, 0xF800);
+    fill565(fbB, 400, 0x07E0);
+    fill565(fbBot, 320, 0xFFFF);
+    g_fake.latch[0] = latch_for(fbA, 400, 0x18000000);
+    g_fake.latch[1] = latch_for(fbBot, 320, 0x18100000);
+    nlogs = 0;
+    capture_set_options(flush, snapshot);
+    capture_configure(CAPTURE_SOURCE_FB, FBM_AUTO, 0, FBSEL_OWN);
+    capture_init();
+}
+
+static void test_capture_pass3(void) {
+    capture_set_logger(tlog);
+
+    /* fb_cache off (default): never flushes */
+    fb_setup(0, 0);
+    run_frame(0, 0, NULL);
+    CHECK(g_fake.flush_calls == 0, "fb_cache=off never flushes");
+    CHECK(log_count("cache=off snapshot=off") == 1, "init line shows cache/snapshot off");
+
+    /* fb_cache=flush: once per latched frame; a refusal turns it off
+     * once (logged) and reading carries on as the default does */
+    fb_setup(1, 0);
+    run_frame(0, 0, NULL);
+    CHECK(g_fake.flush_calls == 1, "flush once per frame (got %d)", g_fake.flush_calls);
+    g_fake.flush_fail = "refused";
+    capture_slice_scaled(0, 0, 0, 0, outbuf);
+    CHECK(all_px(outbuf, 400, 32, 255, 0, 0), "refused flush still reads the fb");
+    CHECK(log_count("cache=off reason=refused") == 1, "refusal logged once");
+    run_frame(0, 0, NULL);
+    run_frame(1, 0, NULL);
+    CHECK(g_fake.flush_calls == 2, "no flush after a refusal (got %d)", g_fake.flush_calls);
+    CHECK(log_count("cache=off reason=") == 1, "refusal not re-logged");
+
+    /* fb_snapshot: half-res output identical to the sliced path */
+    fb_setup(0, 0);
+    for (int i = 0; i < 400 * 240; i++) {      /* a gradient, not flat */
+        uint16_t v = (uint16_t)(i * 2654435761u >> 16);
+        fbA[2 * i] = (uint8_t)v; fbA[2 * i + 1] = (uint8_t)(v >> 8);
+    }
+    run_frame(0, 1, frameA);
+    capture_set_options(0, 1);
+    run_frame(0, 1, frameB);
+    CHECK(!memcmp(frameA, frameB, sizeof(frameA)), "snapshot half-res == sliced half-res");
+    CHECK(log_count("snapshot=off") == 1, "snapshot had memory");
+
+    /* the point of it: the game redraws/flips after slice 0 */
+    fb_setup(0, 1);
+    capture_slice_scaled(0, 0, 0, 1, outbuf);
+    fill565(fbA, 400, 0x001F);                 /* buffer redrawn blue */
+    g_fake.latch[0] = latch_for(fbB, 400, 0x18200000);
+    int torn = 0;
+    for (int sl = 1; sl < 4; sl++) {
+        capture_slice_scaled(0, sl, 0, 1, outbuf);
+        if (!all_px(outbuf, 200, capture_slice_lines_h(sl, 1), 255, 0, 0)) torn = 1;
+    }
+    CHECK(!torn, "snapshot: whole half frame is the slice-0 picture");
+    fb_setup(0, 0);
+    capture_slice_scaled(0, 0, 0, 1, outbuf);
+    fill565(fbA, 400, 0x001F);
+    capture_slice_scaled(0, 1, 0, 1, outbuf);
+    CHECK(all_px(outbuf, 200, 32, 0, 0, 255), "without snapshot the redraw shows (control)");
+
+    /* full-res frames do not fit: read as before, logged once */
+    fb_setup(0, 1);
+    run_frame(0, 0, NULL);
+    run_frame(0, 0, NULL);
+    CHECK(log_count("snapshot=half-only") == 1, "full-res skip logged once");
+    capture_slice_scaled(0, 7, 0, 0, outbuf);
+    CHECK(all_px(outbuf, 400, capture_slice_lines_h(7, 0), 255, 0, 0), "full-res still live");
+    /* the next half frame after full ones still snapshots correctly */
+    run_frame(0, 1, frameB);
+    CHECK(all_px(frameB, 200, 120, 255, 0, 0), "half after full: snapshot ok");
+
+    /* flip counter: buffer changes between latch and end of read */
+    fb_setup(0, 0);
+    run_frame(0, 0, NULL);
+    CHECK(capture_flips_mid() == 0, "steady buffer: no mid-frame flips");
+    g_fake.flip_after = g_fake.latch_calls[0] + 2;   /* the end-of-frame check */
+    g_fake.alt_pa = 0x18300000;
+    run_frame(0, 0, NULL);
+    CHECK(capture_flips_mid() == 1, "flip during read counted (got %u)", (unsigned)capture_flips_mid());
+    fb_setup(0, 1);
+    g_fake.flip_after = 2; g_fake.alt_pa = 0x18300000;
+    run_frame(0, 1, NULL);
+    CHECK(capture_flips_mid() == 1, "snapshot: flip during the burst counted");
+
+    /* transition log: capped, then a summary every 1000 */
+    fb_setup(0, 0);
+    for (int i = 0; i < 2100; i++) {
+        g_fake.fail[0] = (i & 1) ? NULL : "addr-range";
+        capture_slice_scaled(0, 0, 0, 0, outbuf);
+    }
+    CHECK(log_count("further=suppressed") == 1, "cap notice once");
+    CHECK(log_count("CAPTURE suppressed=1000 ") == 1 && log_count("CAPTURE suppressed=2000 ") == 1,
+          "periodic suppressed summaries");
+    CHECK(nlogs < 60, "log stays bounded (%d lines)", nlogs);
+
+    /* shutdown: the fb is closed and the snapshot freed; frames after
+     * it are the pattern (no stale pointer use) */
+    fb_setup(0, 1);
+    run_frame(0, 1, NULL);
+    capture_shutdown();
+    synth_slice_scaled(0, 0, 0, 1, pat);
+    capture_slice_scaled(0, 0, 0, 1, outbuf);
+    CHECK(!memcmp(outbuf, pat, 200 * 32 * 3), "after shutdown: pattern");
+    capture_set_options(0, 0);
+}
+
 static void test_fb_jpeg_chain(void) {
     static uint8_t fbc[400 * 240 * 2];
     /* upright card: R ramps with x, G with y, B = checker-ish blocks */
@@ -442,5 +567,6 @@ void test_fb(int *checks, int *fails) {
     pchecks = checks; pfails = fails;
     test_fbconv();
     test_capture_dispatch();
+    test_capture_pass3();
     test_fb_jpeg_chain();
 }

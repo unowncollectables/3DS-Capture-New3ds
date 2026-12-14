@@ -224,6 +224,7 @@ static void config_defaults(struct Config *c) {
     c->capture_source = CAPTURE_SOURCE_PATTERN; c->fb_method = FBM_AUTO;
     c->capture_eye = 0; c->fb_select = FBSEL_OWN;
     c->sleep_pause = 0; c->encode_core = -2;
+    c->fb_cache = 0; c->fb_snapshot = 0;
 }
 
 static void config_load(struct Config *c) {
@@ -361,6 +362,14 @@ static void config_load(struct Config *c) {
             if (!strcasecmp(val, "default")) c->encode_core = -2;
             else if (parse_int_strict(val, &v) && v >= 0 && v <= 3) c->encode_core = (int)v;
             else warnf(lineno, "encode_core", "bad-value");
+        } else if (!strcasecmp(key, "fb_cache")) {
+            if (!strcasecmp(val, "off")) c->fb_cache = 0;
+            else if (!strcasecmp(val, "flush")) c->fb_cache = 1;
+            else warnf(lineno, "fb_cache", "bad-value");
+        } else if (!strcasecmp(key, "fb_snapshot")) {
+            if (!strcasecmp(val, "off")) c->fb_snapshot = 0;
+            else if (!strcasecmp(val, "on")) c->fb_snapshot = 1;
+            else warnf(lineno, "fb_snapshot", "bad-value");
         } else {
             warnf(lineno, key, "unknown-key");
         }
@@ -583,7 +592,7 @@ int main(void) {
           g.cfg.log_on ? "on" : "off");
     /* New fields go at the END of this line: tools/parse_capture_log.py
      * matches the established prefix and ignores what follows. */
-    slogf("3DSCAP CONFIG source=%s port=%d fps_cap=%d quality=%d screens=%s discovery=%s ladder=%s encoder_reuse=%s tcp_sndbuf_kb=%d capture_source=%s fb_method=%s capture_eye=%s fb_select=%s sleep_pause=%s encode_core=%d",
+    slogf("3DSCAP CONFIG source=%s port=%d fps_cap=%d quality=%d screens=%s discovery=%s ladder=%s encoder_reuse=%s tcp_sndbuf_kb=%d capture_source=%s fb_method=%s capture_eye=%s fb_select=%s sleep_pause=%s encode_core=%d fb_cache=%s fb_snapshot=%s",
           g.cfg.source_sd ? "sd" : "defaults", g.cfg.port, g.cfg.fps_cap,
           g.cfg.jpeg_quality,
           g.cfg.screens == 0 ? "top" : g.cfg.screens == 1 ? "bottom" : "both",
@@ -595,7 +604,8 @@ int main(void) {
           fbsrc_method_name(g.cfg.fb_method),
           g.cfg.capture_eye ? "right" : "left",
           g.cfg.fb_select == FBSEL_BOTTOM ? "bottom" : "own",
-          g.cfg.sleep_pause ? "on" : "off", g.cfg.encode_core);
+          g.cfg.sleep_pause ? "on" : "off", g.cfg.encode_core,
+          g.cfg.fb_cache ? "flush" : "off", g.cfg.fb_snapshot ? "on" : "off");
     for (int i = 0; i < warn_count; i++) slogf("%s", warn_lines[i]);
 
     /* Static arena: requested == allocated by construction. Total is
@@ -618,6 +628,7 @@ int main(void) {
      * exactly as before. capture_source=fb tries the real framebuffers
      * and falls back to the pattern per frame on any failure. */
     capture_set_logger(slogf);
+    capture_set_options(g.cfg.fb_cache, g.cfg.fb_snapshot);
     capture_configure(g.cfg.capture_source, g.cfg.fb_method,
                       g.cfg.capture_eye, g.cfg.fb_select);
     capture_init();
@@ -758,7 +769,7 @@ int main(void) {
              * DESIGN 10.3(8) budget is per 1 s, not per 5 s. */
             uint32_t fbf = 0, patf = 0;
             capture_counters(&fbf, &patf);
-            slogf("3DSCAP STATS window_s=5 busy_ms=%llu util_pct=%llu enc_ms_avg=%lu frames_ok=%lu frames_dropped=%lu rung=%d/%d/%s log_dropped=%lu log_lost_bytes=%lu log_write_failed=%d peak1s_pct=%lu fb_frames=%lu pattern_frames=%lu paused=%d",
+            slogf("3DSCAP STATS window_s=5 busy_ms=%llu util_pct=%llu enc_ms_avg=%lu frames_ok=%lu frames_dropped=%lu rung=%d/%d/%s log_dropped=%lu log_lost_bytes=%lu log_write_failed=%d peak1s_pct=%lu fb_frames=%lu pattern_frames=%lu paused=%d fb_flips_mid=%lu",
                   (unsigned long long)(busy / TICKS_PER_MS),
                   (unsigned long long)((busy / TICKS_PER_MS) * 100 / 5000),
                   (unsigned long)enc_ms_avg,
@@ -769,7 +780,8 @@ int main(void) {
                   (unsigned long)g.log_lost_bytes,
                   g.log_write_failed ? 1 : 0,
                   (unsigned long)(peak_pm / 10),
-                  (unsigned long)fbf, (unsigned long)patf, g.paused ? 1 : 0);
+                  (unsigned long)fbf, (unsigned long)patf, g.paused ? 1 : 0,
+                  (unsigned long)capture_flips_mid());
             log_flush();
         }
         if (g.shutdown_req) {
@@ -778,11 +790,20 @@ int main(void) {
              * TerminateTitle timeout from the launcher is 2 s, and this
              * loop may have just slept 500 ms). */
             threadJoin(t_net, 750000000ULL);
+            /* The encode thread is the only caller of the capture
+             * code once frames flow, and it may be mid-read. Wake it
+             * (it exits on shutdown_req) and only close the fb session
+             * once it has really stopped; otherwise leave the handle
+             * to process exit rather than close it under a reader. */
+            LightEvent_Signal(&g.job_event);
+            if (R_SUCCEEDED(threadJoin(t_enc, 300000000ULL)))
+                capture_shutdown();
+            else
+                slogf("3DSCAP CAPTURE shutdown=deferred reason=encoder-busy");
             log_flush();
             break;
         }
     }
-    capture_shutdown();
     if (log_file) fclose(log_file);
     return 0;
 }

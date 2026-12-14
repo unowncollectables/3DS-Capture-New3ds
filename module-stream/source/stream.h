@@ -46,6 +46,8 @@ struct Config {
     int sleep_pause;     /* sleep_pause=on: pause while the lid is shut
                           * (needs ptm:u, i.e. the -ext CXI) */
     int encode_core;     /* encode_core=default (-2) | 0..3 */
+    int fb_cache;        /* fb_cache=off (0) | flush (1)  review pass 3 */
+    int fb_snapshot;     /* fb_snapshot=off (0) | on (1)  review pass 3 */
     int source_sd;       /* 1 if config.txt was read */
 };
 

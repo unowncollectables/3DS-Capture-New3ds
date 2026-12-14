@@ -74,6 +74,22 @@ const char *capture_fb_method(void);     /* "bit31"/"vram"/"gsp"/"none" */
 void capture_counters(uint32_t *fb_frames, uint32_t *pattern_frames);
 /* Geometry of the screen's current fb frame; -1 if it is a pattern frame. */
 int capture_latch_info(int screen, uint32_t *pa, uint32_t *fmt_reg, uint32_t *stride);
+/* Review pass 3 options (both default off; call before frames flow):
+ *   cache_flush  fb_cache=flush: fbsrc_cache_flush() over each latched
+ *                frame before it is read (disables itself on refusal)
+ *   snapshot     fb_snapshot=on: for HALF-RES frames, convert the
+ *                whole frame at slice 0 in one burst into a buffer
+ *                (malloc'd on first use, 72,000 B) and serve the slices
+ *                from it, so the game flipping buffers while slices are
+ *                encoded cannot tear the picture: the window for a tear
+ *                shrinks from the frame's encode time to the burst.
+ *                Full-res frames (288,000 B) would not fit the module's
+ *                1.5 MB memory ceiling, so they are read as before (logged
+ *                once). No memory: logs and stays off. */
+void capture_set_options(int cache_flush, int snapshot);
+/* Frames whose displayed buffer changed between the latch and the end
+ * of the read (a likely tear), for the STATS line. */
+uint32_t capture_flips_mid(void);
 void capture_shutdown(void);             /* closes any fb session */
 
 /* The synthetic pattern itself (capture_synth.c). */
