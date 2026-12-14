@@ -64,6 +64,62 @@ wrong by definition, no matter how well it works.
 
 ## 1. Prerequisites
 
+### 1.0 Fresh-box setup, verified end to end (review pass, 2026-12-13)
+
+This is the shortest path from a clean checkout of **this repository**
+to every console artifact and every self-test, re-run on a Debian 13
+box on 2026-12-13. The sections after it are the original lane
+record; where they point at `lanes/...` or `~/workspace/...` paths,
+those are not part of this repository. Note especially: the vendored
+`makerom`/`ctrtool` of section 1.3 are **not** in this repository
+(`*.zip` and built binaries are gitignored), so build them from source:
+
+```sh
+# 1. devkitPro (devkitARM, libctru, 3DS portlibs) per devkitpro.org,
+#    then the JPEG library the module links (libjpeg-turbo 3.1.3):
+sudo dkp-pacman -S 3ds-dev 3ds-libjpeg-turbo
+export DEVKITPRO=/opt/devkitpro DEVKITARM=/opt/devkitpro/devkitARM
+
+# 2. makerom + ctrtool from the open-source Project_CTR tree
+#    (verified at commit d52c2b0, makerom v0.19.0):
+git clone --depth 1 https://github.com/3DSGuy/Project_CTR.git
+(cd Project_CTR/makerom && make deps && make)
+(cd Project_CTR/ctrtool && make deps && make)
+sudo cp Project_CTR/makerom/bin/makerom Project_CTR/ctrtool/bin/ctrtool \
+        $DEVKITPRO/tools/bin/        # or anywhere on PATH
+
+# 3. Host side: make, a C compiler, libjpeg headers (C host tests and
+#    the simulator's jpeg_enc helper), Python 3 + Pillow + ruff.
+sudo apt-get install make gcc libjpeg62-turbo-dev python3-venv
+python3 -m venv .venv && . .venv/bin/activate
+pip install -r requirements-dev.txt
+
+# 4. Build everything and run every test:
+make console      # module-stream, module-probe, module-probe2, launcher
+make test-all     # = python tools/run_all_selftests.py --console
+```
+
+Expected (2026-12-13): `module-stream/3dscapture.cxi` with program ID
+`00040130000caa02` (module-stream/build.sh fails the build if it is
+anything else), `module-probe/probe.cxi` and both `module-probe2`
+CXIs (`...caa01`), `module-probe2/probe2.3dsx`,
+`launcher/3dscapture-launcher.3dsx`, every `verify_cxi.py` PASS,
+zero compiler warnings under `-Wall -Wextra` (module-stream,
+launcher), and `21 passed, 0 failed, 0 skipped` from `make test-all`.
+Fixed on the way (git log of `review/bugfix-pass`): the four
+`build.sh` files were not executable; `module-stream/stream.rsf` and
+`module-probe/probe.rsf` were missing from the repository; the
+recovered `stream.rsf` produced the wrong program ID (`...caa01`);
+and editing an RSF did not relink the CXI.
+
+**Optional performance toggles** in `sdmc:/3ds-capture/config.txt`
+(both default off; the CONFIG log line reports them):
+`encoder_reuse=on` (reuse one libjpeg object per screen; output is
+byte-identical, proven by the host test) and `tcp_sndbuf_kb=N`
+(16..256, sets `SO_SNDBUF` on the viewer socket). Turn on one at a
+time, and only for a hardware A/B run.
+
+
 ### 1.1 Host
 
 - Linux x86-64 (developed on Ubuntu 24.04, kernel VM).
@@ -840,6 +896,11 @@ restaged by Shift 2. Its zip still PASSes verifier v2
 | Discovery module | `cd lanes/discovery-viewer && python3 selftest.py` | SELFTEST PASS, 5/5 (re-run 2026-12-11, lane s2-docgaps — §7.3; quiet window required, Trap T-7) |
 | Witness app | `cd ~/workspace/the-witness/app && python3 witness.py --selftest` | SELFTEST PASS, 206/206, v4.2.2 (re-run 2026-12-11, lane s2-docgaps — §8; G-2 closed) |
 | Probe2 CXIs | `python3 lanes/s3-probe2/module-probe2/verify_cxi.py <file>.cxi` | PASS, both variants (§4A) |
+| **All of the PC-side checks, one command** | `make test` (or `make test-all` to add the console builds) | `N passed, 0 failed` (2026-12-13: 21/0/0) |
+| module-stream C host tests | `make -C module-stream/hosttest test` | HOSTTEST PASS, 43 checks |
+| WCF2 simulator (in-repo) | `python3 tools/selftest_simulator.py` | PASS (tools/reference_parser.py, half-res aware) |
+| Simulator -> Witness e2e | `python3 tools/e2e_witness.py` | PASS, full + half res, STREAM_END ends the session |
+| Session triage | `python3 tools/selftest_session_triage.py` | SELFTEST PASS 42/42 (fixtures from `tools/fixtures/generate_probe2_logs.py`) |
 | Packages #2/#3/#5/#6 | `python3 lanes/verifier/verify_package2.py <dir>` and `<zip>` (+ v1 cross-check) | PASS, exit 0, both forms, both verifiers (#4 also PASSes but is DO-NOT-RUN, §9.3) |
 
 ---

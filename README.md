@@ -56,6 +56,16 @@ probe and streaming modules' structure and exheaders, the package
 safety verifier, and ~260k fuzz cases plus multi-hour soaks of the
 streaming chain.
 
+What that means in practice (2026-12-13, review pass):
+
+| Piece | Builds | Tested on PC | Tested on a console |
+|---|---|---|---|
+| Streaming module `3dscapture.cxi` (`...caa02`) | yes, from a clean checkout (`make console`) | C host tests (encoder, wire format, synthetic source, discovery, governor) | **no** |
+| What the module streams | -- | a **synthetic test pattern**: real framebuffer capture waits on the probe verdict | **no** |
+| One-tap launcher (`.3dsx`) | yes | -- | **no** |
+| Probe modules (`probe.cxi`, probe2) | yes | log parser + triage against synthetic logs | **no** |
+| WCF2 protocol, simulators, viewers, Witness capture core | n/a | yes, incl. a simulator -> Witness end-to-end run | **no** (needs a console on a real LAN) |
+
 Awaiting hardware: whether a standalone module can read the
 framebuffers (the gating question), real ARM11 encode cost, and
 discovery on a real LAN. The next step is one session on a development
@@ -67,6 +77,8 @@ deliberately **not** in this tree; they are assembled per
 ## Quick start (PC side, no console needed)
 
 ```
+make test                                           # every PC-side self-test in one go (Linux/macOS)
+python tools/run_all_selftests.py                   # same thing, any OS
 python -m venv .venv && .venv\Scripts\activate     # Windows (use source .venv/bin/activate on Linux/macOS)
 pip install -r requirements.txt
 python spike2-full/pc_viewer.py --selftest          # protocol + decoder self-test
@@ -84,9 +96,20 @@ on Debian/Ubuntu: `sudo apt install python3-tk`). `--help` lists
 `--port`, `--scale` and `--no-probe`. Lint with `pip install -r
 requirements-dev.txt && ruff check .`.
 
-The console-side C code builds with devkitPro (needs `make`); see
-`BUILDING.md`. `makerom` (Project_CTR) is needed for the `.cxi` step
-only — the ELF and `.3dsx` targets build without it.
+The console side builds with devkitPro (devkitARM, libctru, the
+`3ds-libjpeg-turbo` portlib) plus `makerom` from Project_CTR, built
+from source: `BUILDING.md` section 1.0 has the exact commands. Then
+`make console` builds the module, both probes and the launcher, and
+`make test-all` runs everything including the console builds and the
+CXI program-ID gate.
+
+Installing on a console: only via the test packages and the session
+card (`session-plan/SESSION-CARD.md`, `BUILDING.md` section 9), which
+place exactly the listed SD files and verify them first with
+`tools/verify_package2.py`. Nothing is ever installed to NAND.
+Performance toggles for hardware A/B runs (both off by default):
+`encoder_reuse=on` and `tcp_sndbuf_kb=N` in
+`sdmc:/3ds-capture/config.txt`.
 
 ## Layout
 
@@ -98,8 +121,9 @@ only — the ELF and `.3dsx` targets build without it.
 - `spike/`, `spike2-*/` — the staged proof apps (grab → transport →
   viewer)
 - `witness/` — the Witness app's capture modules (viewer side)
-- `tools/` — console simulator, package safety verifier, session
-  triage, encoder calibration
+- `tools/` — console simulators (+ reference parser), package safety
+  verifiers, capture-log parser, session triage, encoder calibration,
+  test fixtures, `run_all_selftests.py`
 - `docs/` — protocol, mechanism proof, safety audits, decision
   records, branch follow-ups
 - `test-package-*/` — test cards and package records (payloads are
@@ -112,9 +136,9 @@ only — the ELF and `.3dsx` targets build without it.
 ## Third-party tools
 
 Builds use devkitPro (devkitARM, libctru, portlibs libjpeg-turbo) and
-Project_CTR's `makerom`/`ctrtool`. None of their binaries are vendored
-in this repository; versions, hashes, and official download sources
-are recorded in `BUILDING.md` §1.
+Project_CTR's `makerom`/`ctrtool` (built from their open-source tree).
+None of their binaries are vendored in this repository; versions,
+hashes, and sources are recorded in `BUILDING.md` §1.
 
 ## License
 
