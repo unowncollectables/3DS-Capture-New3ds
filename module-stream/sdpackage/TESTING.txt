@@ -86,24 +86,46 @@ If 3 or 4 still freeze, send the logs and say which; the older A-I
 tests (configs 17, 18, 33, 00) are still on the card if needed.
 
 
-ROUND 5 -- Black 2 boots with the module running
------------------------------------------------
+ROUND 6 -- the module must always leave a log (fed0350 would not start)
+------------------------------------------------------------------------
+What went wrong in fed0350: its exheader said "run on core 1 at priority
+48". On the real 3DS the module then never got as far as writing a log
+line. That exheader is now back to the values proven on hardware (core 0,
+priority 30, affinity 1). Core 1 is now OPTIONAL and is never assumed:
+  - the log is the very first thing the module opens, so even an early
+    death leaves "3DSCAP BOOT" and "3DSCAP EARLY srv=.. fs=.." lines;
+  - every thread start is logged ("3DSCAP THREAD name=.. prio=.. core=..
+    result=OK/FAILED");
+  - with the -ext build the module first starts a tiny test thread on core
+    1; only if that thread really runs do the workers go there. The line
+    "3DSCAP CORE probe core=1 created=.. ran=.. -> workers on .." says what
+    happened. Otherwise everything stays on core 0, like 36686fb, plus the
+    gentler priorities, the 2 s quiet hold and the slower heartbeat.
+The launcher CIA did NOT change: no reinstall. Only the .cxi in
+luma/sysmodules/ changes (copy the new one over the old one, reboot).
+Fresh boot each, module started from the launcher, Witness connected:
+  1  DEFAULT build + config 15. Witness must find the 3DS and capture.log
+     must exist (top: BOOT, EARLY, then "THREAD name=probe core=1 result=
+     FAILED"/"workers on default core"). Open SoulSilver, then Black 2.
+  2  Only if 1 works: swap in the -ext build (see "Swapping" above), config
+     15 again. Look for "CORE probe core=1 created=yes ran=yes" and open
+     Black 2. If the log stops there or the 3DS hangs, go back to the
+     default build and send the log.
+  3  Config 41 (extra gentle) if Black 2 is still slow.
+  4  Optional proof: config 40 (old timing/placement on core 0).
+Send capture.log after each, even from a crash: it ends on the failing
+line. Your games' own Wi-Fi is untouched: they have their own network
+connection and the module never opens or blocks theirs.
+
+
+ROUND 5 -- (superseded by round 6) Black 2 boots with the module running
+-------------------------------------------------------------------------
 What was wrong: the module ran ALL its threads on core 0, the same core
 as the game's main thread (Black 2 boots on core 0, then uses cores 2
 and 3). Several of them (frame pacing, network, and with config 39 the
 JPEG encoder too) had a higher priority than the game, and woke up every
-2-10 ms, so Black 2's start-up crawled. Now the module lives on core 1,
-the system core, at the lowest priorities; it pauses completely for 2 s
-whenever a screen changes (an app starting or closing); it writes the SD
-log less often. Your games' own Wi-Fi is untouched: they have their own
-network connection, and the module never opens or blocks theirs.
-Fresh boot each, module started from the CIA, Witness connected:
-  1  Config 15. Open Black 2. Should boot in its normal time.
-  2  Config 41 (extra gentle) -- only if 1 is still slow.
-  3  Config 39 (pattern only) -- only if 2 is still slow.
-  4  Optional proof: config 40 (old placement). Expected slow/hang again.
-Also try a game's online/UDP-logging features with the module streaming.
-Send capture.log after each; the top says "CORE module_core=1 main_core=1".
+2-10 ms, so Black 2's start-up crawled. The gentler timing from this round
+is still in (lowest priorities, 2 s quiet hold, less SD logging).
 
 
 ROUND 4 -- Black 2 would not load / Witness bottom screen stalls
@@ -191,7 +213,7 @@ The steps
 38  38-fb-bit31-tiny.txt  (default build)            round 4 test 4
 39  39-idle-no-capture.txt  (default build)          round 4 test 2 (control)
 40  40-fb-bit31-old-placement.txt  (default build)   round 5 test 4 (diagnostic)
-41  41-fb-bit31-extra-gentle.txt  (default build)    round 5 test 2
+41  41-fb-bit31-extra-gentle.txt  (default build)    round 5-6 test 3
 
     During 10-18 also note: any ghosting/stale image, game slowdown,
     and the STATS lines (enc_ms_avg, peak1s_pct, fb_frames,

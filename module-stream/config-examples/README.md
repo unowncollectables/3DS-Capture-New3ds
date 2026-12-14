@@ -78,8 +78,9 @@ The module also logs every srv notification it receives
 
 ## Hardware round 5 keys (sharing the CPU with ports like Black 2)
 
-New defaults: every module thread runs on core 1 (the system core,
-where sysmodules belong) at the lowest priorities, the encoder is low
+New defaults: with the -ext build the module tries core 1 (the system
+core) behind a probe thread and falls back to core 0 (the default build
+cannot use core 1); lowest priorities, the encoder is low
 priority, poll_relax is on, a screen change holds BOTH screens for
 2 s with no frames started, and the heartbeat line is written once a
 second. The game's own networking is never touched (it has its own
@@ -87,9 +88,9 @@ soc:U context).
 
 | Key | Values | What it does |
 |---|---|---|
-| `module_core` | `1` (default) / `0` | 0 puts the threads back on core 0 like before (proof only) |
+| `module_core` | `1` (default) / `0` | 1 = try core 1 (needs the -ext build; probe-checked, else core 0); 0 = always core 0 |
 | `heartbeat_ms` | 250..5000, default 1000 | how often the `3DSCAP HB` line is written |
 
-The log now has `3DSCAP CORE module_core=.. main_core=..`.
+The log now has `3DSCAP BOOT`/`EARLY` first, a `3DSCAP THREAD` line per thread and a `3DSCAP CORE probe` line.
 Config 40 = old placement (core 0, normal encoder, fast polling).
 Config 41 = extra gentle (5 s quiet, 128 KiB soc buffer, HB every 2 s).
