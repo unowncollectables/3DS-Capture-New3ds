@@ -13,8 +13,6 @@ are megabytes, a scan is a second, and an index that can rot is
 worse than a scan that can't. No Tkinter.
 """
 
-import os
-
 import wsessions
 
 

@@ -25,7 +25,6 @@ import json
 import os
 import zipfile
 
-import wcore
 import wphases
 import wsessions
 
