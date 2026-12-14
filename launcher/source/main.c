@@ -81,6 +81,7 @@ typedef struct {
     int  saw_listening;    /* tail contains "NET state=LISTENING" */
     int  saw_inert;        /* tail contains "SELFTEST result=INERT" */
     int  saw_degraded;     /* tail contains "SELFTEST result=DEGRADED" */
+    int  saw_hb;           /* tail contains a "3DSCAP HB" heartbeat line */
     char last_marker[96];  /* last 3DSCAP line in the tail, truncated */
 } Probe;
 
@@ -110,6 +111,10 @@ static void probe_capture_log(Probe *p) {
         p->saw_listening = strstr(buf, "NET state=LISTENING") != NULL;
         p->saw_inert     = strstr(buf, "SELFTEST result=INERT") != NULL;
         p->saw_degraded  = strstr(buf, "SELFTEST result=DEGRADED") != NULL;
+        /* Round 2: the module writes a heartbeat every 250 ms, which
+         * soon pushes the boot block out of this tail; a heartbeat
+         * line is better evidence anyway. */
+        p->saw_hb        = strstr(buf, "3DSCAP HB ") != NULL;
         /* Keep the last line that starts with the module's tag. */
         char *save = NULL;
         for (char *line = strtok_r(buf, "\n", &save); line;
@@ -127,6 +132,8 @@ static const char *probe_summary(const Probe *p, char *buf, size_t n) {
         snprintf(buf, n, "no capture.log found - no evidence the module has run");
     else if (p->saw_inert)
         snprintf(buf, n, "module log says it went INERT (see its log)");
+    else if (p->saw_hb)
+        snprintf(buf, n, "module heartbeat in its log (inference: resident)");
     else if (p->saw_listening)
         snprintf(buf, n, "module log says BOOT + LISTENING (inference: resident)");
     else if (p->saw_boot)
