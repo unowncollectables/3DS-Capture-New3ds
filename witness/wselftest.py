@@ -1488,11 +1488,11 @@ def run_selftest():
     try:
         wsettings.SETTINGS_PATH = _tmp_settings
 
-        # (a) a missing file loads the factory defaults, all 15
+        # (a) a missing file loads the factory defaults, all 20
         _loaded = wsettings.load()
-        check("settings: defaults load is the full 15 keys",
-              len(wsettings.DEFAULTS) == 15
-              and len(_loaded) == 15
+        check("settings: defaults load is the full 20 keys",
+              len(wsettings.DEFAULTS) == 20
+              and len(_loaded) == 20
               and _loaded == dict(wsettings.DEFAULTS))
 
         # (b) an old-format file (only the original 10 keys, some
@@ -1523,7 +1523,10 @@ def run_selftest():
               and _merged["start_minimized"] is True
               and all(_merged[_k] == wsettings.DEFAULTS[_k]
                       for _k in ("show_feed", "show_plain", "theme",
-                                 "text_size", "packet_autosave")))
+                                 "text_size", "packet_autosave",
+                                 "capture_last_ip", "capture_port",
+                                 "capture_autoconnect", "capture_size",
+                                 "capture_obs")))
 
         # (c) corrupt JSON falls back to the defaults wholesale
         with open(_tmp_settings, "w", encoding="utf-8") as _fh:
@@ -1699,7 +1702,7 @@ def run_selftest():
     check("help: SHORTCUTS mirrors the documented set",
           [k for k, _d in whelp.SHORTCUTS]
           == ["F5", "Ctrl+F", "Ctrl+1", "Ctrl+2", "Ctrl+3",
-              "Ctrl+4", "Ctrl+5", "Esc"]
+              "Ctrl+4", "Ctrl+5", "Ctrl+6", "Esc"]
           and all(isinstance(_d, str) and _d
                   for _k, _d in whelp.SHORTCUTS))
 
@@ -1734,7 +1737,7 @@ def run_selftest():
             _wsound.volume = _level
             _fake_ws.beeps = []
             _wsound.cue_crashed()
-            _wait_until(lambda: len(_fake_ws.beeps) >= _count,
+            _wait_until(lambda _n=_count: len(_fake_ws.beeps) >= _n,
                         timeout=2.0)
             _shapes[_level] = list(_fake_ws.beeps)
         check("sound: low is a single, shorter cue than medium",
@@ -1807,6 +1810,11 @@ def run_selftest():
           "pending=%d accepted=%d cap=%d"
           % (len(_asm.pending), _accepted,
              wcore.FRAME_MAX_PENDING))
+
+    # Part 10: the 3DS CAPTURE screen (headless; own module)
+    import wselftest_capture
+    wselftest_capture.run(
+        check, lambda name, why: print("SKIP %s (%s)" % (name, why)))
 
     failed = [n for n, ok in results if not ok]
     print("SELFTEST %s (%d/%d checks)"

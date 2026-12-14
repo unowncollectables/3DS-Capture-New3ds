@@ -101,6 +101,8 @@ def steps(console):
         [PY, "tools/selftest_simulator.py"], needs=pillow)
     add("e2e simulator -> Witness capture",
         [PY, "tools/e2e_witness.py"], needs=pillow)
+    add("witness app --selftest (incl. 3DS CAPTURE screen)",
+        [PY, "witness/witness.py", "--selftest"])
     for tree in ("spike", "spike2-disc", "spike2-bottom", "spike2-full"):
         add("%s pc_viewer --selftest" % tree,
             [PY, os.path.join(tree, "pc_viewer.py"), "--selftest"],
@@ -108,6 +110,9 @@ def steps(console):
     gui = gui_runner()
     add("viewer GUI smoke (keys, recording, settings, OBS mode)",
         (gui[0] if gui[0] else []) + [PY, "tools/viewer_gui_smoke.py"],
+        needs=pillow or gui[1], timeout=180)
+    add("witness 3DS CAPTURE screen UI smoke (real window)",
+        (gui[0] if gui[0] else []) + [PY, "tools/witness_capture_ui_smoke.py"],
         needs=pillow or gui[1], timeout=180)
     if console:
         dkp = devkitpro()
