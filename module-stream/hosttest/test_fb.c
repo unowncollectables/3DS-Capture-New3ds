@@ -341,8 +341,106 @@ void bench_fb(void) {
     }
 }
 
+/* ---- chain: stored framebuffer -> capture.c -> JPEG -> decode ----
+ * A smooth RGB565 test card goes through the real capture dispatch and
+ * the module's slice encoder; decoding it back must match the
+ * upright source within normal JPEG error (PSNR), at full and half res,
+ * proving orientation, colour order and slicing end to end. */
+#include <math.h>
+#include <jpeglib.h>
+#include "jpeg_slice_encoder.h"
+
+static uint8_t jpg[163840];
+static uint8_t dec[400 * 240 * 3];
+
+static int decode(const uint8_t *buf, size_t len, int *w, int *h) {
+    struct jpeg_decompress_struct c;
+    struct jpeg_error_mgr e;
+    c.err = jpeg_std_error(&e);
+    jpeg_create_decompress(&c);
+    jpeg_mem_src(&c, buf, (unsigned long)len);
+    if (jpeg_read_header(&c, TRUE) != JPEG_HEADER_OK) { jpeg_destroy_decompress(&c); return -1; }
+    jpeg_start_decompress(&c);
+    *w = (int)c.output_width; *h = (int)c.output_height;
+    while (c.output_scanline < c.output_height) {
+        uint8_t *row = dec + (size_t)c.output_scanline * (size_t)c.output_width * 3;
+        jpeg_read_scanlines(&c, &row, 1);
+    }
+    jpeg_finish_decompress(&c);
+    jpeg_destroy_decompress(&c);
+    return 0;
+}
+
+static void test_fb_jpeg_chain(void) {
+    static uint8_t fbc[400 * 240 * 2];
+    /* upright card: R ramps with x, G with y, B = checker-ish blocks */
+    for (int x = 0; x < 400; x++)
+        for (int y = 0; y < 240; y++) {
+            uint8_t r = (uint8_t)(x * 255 / 399), g = (uint8_t)(y * 255 / 239);
+            uint8_t b = (uint8_t)((((x / 50) + (y / 40)) & 1) ? 220 : 30);
+            store_px(fbc + (size_t)x * 480 + (size_t)(239 - y) * 2, FB_FMT_RGB565, r, g, b);
+        }
+    memset(&g_fake, 0, sizeof(g_fake));
+    g_fake.init_ret = FBM_BIT31;
+    g_fake.latch[0] = latch_for(fbc, 400, 0x18000000);
+    capture_configure(CAPTURE_SOURCE_FB, FBM_AUTO, 0, FBSEL_OWN);
+    capture_init();
+    for (int half = 0; half <= 1; half++) {
+        int w = capture_frame_width(0, half), h = capture_frame_height(0, half);
+        JsliceEnc *enc = jslice_open(w, h, 85, jpg, sizeof(jpg));
+        int ok = enc != NULL, n = capture_slice_count(half);
+        for (int s2 = 0; ok && s2 < n; s2++) {
+            capture_slice_scaled(0, s2, 0, half, outbuf);
+            ok = jslice_feed(enc, outbuf, capture_slice_lines_h(s2, half)) == JSLICE_OK;
+        }
+        size_t len = 0;
+        ok = ok && jslice_finish(enc, &len) == JSLICE_OK;
+        if (enc) jslice_close(enc);
+        int dw = 0, dh = 0;
+        ok = ok && decode(jpg, len, &dw, &dh) == 0 && dw == w && dh == h;
+        double se = 0, se_flip = 0;
+        if (ok) {
+            int hf = half ? 2 : 1;
+            for (int y = 0; y < h; y++)
+                for (int x = 0; x < w; x++) {
+                    unsigned acc[3] = {0, 0, 0};
+                    for (int dx = 0; dx < hf; dx++)
+                        for (int dy = 0; dy < hf; dy++) {
+                            const uint8_t *p = fbc + (size_t)(x * hf + dx) * 480 +
+                                               (size_t)(239 - (y * hf + dy)) * 2;
+                            unsigned v = p[0] | (p[1] << 8), c;
+                            c = (v >> 11) & 31; acc[0] += (c << 3) | (c >> 2);
+                            c = (v >> 5) & 63;  acc[1] += (c << 2) | (c >> 4);
+                            c = v & 31;         acc[2] += (c << 3) | (c >> 2);
+                        }
+                    for (int c = 0; c < 3; c++) {
+                        double ref = acc[c] / (double)(hf * hf);
+                        double d = (double)dec[((size_t)y * w + x) * 3 + c] - ref;
+                        double f = (double)dec[((size_t)(h - 1 - y) * w + x) * 3 + c] - ref;
+                        se += d * d;
+                        se_flip += f * f;
+                    }
+                }
+        }
+        double mse = se / ((double)w * h * 3), msef = se_flip / ((double)w * h * 3);
+        double psnr = mse > 0 ? 10.0 * log10(255.0 * 255.0 / mse) : 99.0;
+        double psnr_flip = msef > 0 ? 10.0 * log10(255.0 * 255.0 / msef) : 99.0;
+        /* half res has the same hard checker edges in a quarter of the
+         * pixels, so JPEG costs it more; a wrong orientation or channel
+         * order lands far below either bar (the flipped comparison). */
+        CHECK(ok && psnr > (half ? 23.0 : 27.0) && psnr_flip < 15.0,
+              "fb -> capture -> JPEG -> decode %s: ok=%d PSNR=%.1f dB (upside-down %.1f dB)",
+              half ? "half" : "full", ok, psnr, psnr_flip);
+        if (getenv("FB_CHAIN_VERBOSE"))
+            printf("chain %s: PSNR %.1f dB, upside-down %.1f dB\n", half ? "half" : "full", psnr, psnr_flip);
+    }
+    capture_configure(CAPTURE_SOURCE_PATTERN, FBM_AUTO, 0, FBSEL_OWN);
+    capture_init();
+}
+
 void test_fb(int *checks, int *fails) {
     pchecks = checks; pfails = fails;
     test_fbconv();
     test_capture_dispatch();
+    test_fb_jpeg_chain();
 }

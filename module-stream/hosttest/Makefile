@@ -18,6 +18,6 @@ test: test_host
 bench: test_host
 	./test_host --bench
 test_host: $(SRC) $(wildcard ../source/*.h) $(wildcard *.h)
-	$(CC) $(CFLAGS) -o $@ $(SRC) -ljpeg
+	$(CC) $(CFLAGS) -o $@ $(SRC) -ljpeg -lm
 clean:
 	rm -f test_host
