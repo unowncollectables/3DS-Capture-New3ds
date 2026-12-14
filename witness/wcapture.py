@@ -95,6 +95,7 @@ wcore's queue and the UDP log path are untouched):
                                         the UI may save last-known
 """
 
+import logging
 import os
 import queue
 import socket
@@ -103,6 +104,8 @@ import threading
 import time
 import zlib
 from operator import mul
+
+_log = logging.getLogger("wcapture")
 
 try:
     import wdiscovery
@@ -443,7 +446,6 @@ def _decode_jpeg_impl(data):
             val -= (1 << count) - 1
         return val
 
-    mcu_total = mcux * mcuy
     mcu_index = 0
     for my in range(mcuy):
         for mx in range(mcux):
@@ -624,7 +626,7 @@ def decode_jpeg(data):
         raise
     except Exception as exc:
         raise JpegError("malformed JPEG (%s: %s)"
-                        % (type(exc).__name__, exc))
+                        % (type(exc).__name__, exc)) from exc
 
 
 def jpeg_sof_dimensions(data):
@@ -1246,8 +1248,12 @@ class CaptureCore(object):
                 else "manual",
                 verified=False)
             self._session_layer.note_valid_frame(info)
+        except ImportError:
+            pass      # wsession is an optional part of the full app
         except Exception:
-            pass
+            # never let persistence touch the stream -- but do leave a
+            # trace instead of failing silently
+            _log.debug("session-layer note failed", exc_info=True)
 
     def feed_bytes(self, data, parser=None):
         """Headless intake: run bytes through a StreamParser and
@@ -1477,6 +1483,15 @@ class CaptureCore(object):
             self.peer = "%s:%d" % (ip, port)
             self._persisted_for = ""
             self._last_counter = {}
+            # Per-session timing state. A stale _last_frame_at made the
+            # G8 watchdog flip a fresh reconnect straight to DARK (the
+            # last frame of the PREVIOUS session was >5 s old), and a
+            # stale tick reference poisoned tick_excess_ms for good
+            # after a console reboot (its tick_ms restarts near zero).
+            self._last_frame_at = None
+            self._tick_ref = {}
+            self._tick_rel_min = {}
+            self.tick_excess_ms = {0: None, 1: None}
             self._set_state(ST_STREAMING,
                             "Connected to %s (found by %s)."
                             % (ip, how))

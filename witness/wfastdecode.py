@@ -121,7 +121,7 @@ def _decode_with_pillow(data):
     except JpegError:
         raise
     except Exception as exc:
-        raise JpegError("Pillow: %s" % (exc,))
+        raise JpegError("Pillow: %s" % (exc,)) from exc
     if len(raw) != w * h * 3:
         raise JpegError("Pillow: short pixel buffer (%d bytes for "
                         "%dx%d)" % (len(raw), w, h))

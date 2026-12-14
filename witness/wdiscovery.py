@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """wdiscovery.py -- viewer-side console discovery for the 3DS Capture viewer.
 
+(Review pass 2026-12-13: load_state validates the saved port, a failed
+state-file write no longer aborts a successful discovery, and
+local_hosts() sweeps the egress interface's /24 first and skips
+loopback/link-local -- so the SHA-256 below describes the original
+vendored file, not this one.)
+
 VENDORED into The Witness v4.2 from the discovery-viewer lane
 (~/workspace/3ds-capture/lanes/discovery-viewer/discovery.py,
 SHA-256 d729c2b3c619bd1d4f267358a117850bdab962e187528db8779
@@ -160,6 +166,17 @@ def load_state(state_path=None):
         ipaddress.ip_address(str(state["ip"]))
     except ValueError:
         return None
+    # A hand-edited / damaged file must degrade to "no last-known",
+    # never reach find_console() as a port that int() or connect()
+    # rejects with a non-OSError (ValueError / OverflowError).
+    raw_port = state.get("data_port", DATA_PORT)
+    try:
+        port = int(raw_port) if raw_port not in (None, "") else DATA_PORT
+    except (TypeError, ValueError):
+        return None
+    if not 0 < port < 65536:
+        return None
+    state["data_port"] = port
     return state
 
 
@@ -182,6 +199,17 @@ def save_state(ip, data_port=DATA_PORT, how_found=None,
     return path
 
 
+def _persist(ip, data_port, how_found, protocol_version, state_path):
+    """save_state() that can never break a successful discovery: the
+    state file is a convenience, and its folder may be read-only
+    (e.g. an install under Program Files). Returns True on success."""
+    try:
+        save_state(ip, data_port, how_found, protocol_version, state_path)
+        return True
+    except OSError:
+        return False
+
+
 def clear_state(state_path=None):
     """Forget the last-known console (no error if there is none)."""
     path = state_path or DEFAULT_STATE_PATH
@@ -189,6 +217,8 @@ def clear_state(state_path=None):
         os.unlink(path)
     except FileNotFoundError:
         pass
+    except OSError:
+        pass   # read-only / locked: forgetting is best-effort
 
 
 # ------------------------------------------------------------ probe cores
@@ -377,7 +407,7 @@ def probe(ip, data_port=DATA_PORT, udp_timeout=UDP_TIMEOUT,
     if hit is not None:
         port, version = hit
         if state_path is not None:
-            save_state(ip, port, HOW_UDP, version, state_path)
+            _persist(ip, port, HOW_UDP, version, state_path)
         return (ip, port, HOW_UDP)
     if _tcp_probe_one(ip, data_port, timeout=tcp_timeout):
         validated = _validate_tcp_candidate(
@@ -385,7 +415,7 @@ def probe(ip, data_port=DATA_PORT, udp_timeout=UDP_TIMEOUT,
         if validated is not None:
             port, version, how = validated
             if state_path is not None:
-                save_state(ip, port, how, version, state_path)
+                _persist(ip, port, how, version, state_path)
             return (ip, port, how)
     return None
 
@@ -412,7 +442,7 @@ def manual_entry(ip, data_port=DATA_PORT, state_path=None, verify=True,
         if hit is not None:
             found_ip, found_port, _how = hit
             if state_path is not None:
-                save_state(found_ip, found_port, HOW_MANUAL, None, state_path)
+                _persist(found_ip, found_port, HOW_MANUAL, None, state_path)
             return (found_ip, found_port, HOW_MANUAL)
     return (ip, int(data_port), HOW_MANUAL)
 
@@ -425,37 +455,45 @@ def local_hosts():
     Derived from the machine's own IPv4 address(es). Falls back to the
     loopback /24 (127.0.0.0/24) when no LAN address can be determined.
     """
-    bases = set()
-    try:
-        for info in socket.getaddrinfo(socket.gethostname(), None,
-                                       socket.AF_INET):
-            bases.add(info[4][0])
-    except OSError:
-        pass
+    bases = []          # ordered: the egress interface FIRST
     try:
         # Egress-interface trick: a UDP "connect" sends nothing, but the
         # kernel picks the source address it would use for LAN traffic.
+        # This is the network the console is almost certainly on, so it
+        # is swept first (the sweep passes are deadline-bounded, and a
+        # PC with WSL / Hyper-V / VPN adapters has several /24s).
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
             sock.connect(("192.168.0.1", 9))
-            bases.add(sock.getsockname()[0])
+            bases.append(sock.getsockname()[0])
         finally:
             sock.close()
     except OSError:
         pass
-    nets = set()
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None,
+                                       socket.AF_INET):
+            if info[4][0] not in bases:
+                bases.append(info[4][0])
+    except OSError:
+        pass
+    nets = []
     for base in bases:
         try:
             addr = ipaddress.ip_address(base)
         except ValueError:
             continue
-        if addr.is_unspecified:
+        # Loopback (Debian-style 127.0.1.1 hostname entries) and
+        # link-local 169.254/16 can never hold the console.
+        if addr.is_unspecified or addr.is_loopback or addr.is_link_local:
             continue
-        nets.add(ipaddress.ip_network(f"{addr}/24", strict=False))
+        net = ipaddress.ip_network(f"{addr}/24", strict=False)
+        if net not in nets:
+            nets.append(net)
     if not nets:
-        nets.add(ipaddress.ip_network("127.0.0.0/24"))
+        nets.append(ipaddress.ip_network("127.0.0.0/24"))
     hosts = []
-    for net in sorted(nets, key=lambda n: int(n.network_address)):
+    for net in nets:
         hosts.extend(str(host) for host in net.hosts())
     return hosts
 
@@ -548,7 +586,7 @@ def find_console(state_path=None, hosts=None, data_port=DATA_PORT,
         if hit is not None:
             found_port, version = hit
             if persist:
-                save_state(ip, found_port, HOW_LAST_KNOWN, version, state_path)
+                _persist(ip, found_port, HOW_LAST_KNOWN, version, state_path)
             return (ip, found_port, HOW_LAST_KNOWN)
         if _tcp_probe_one(ip, port, timeout=min(tcp_timeout,
                                                  LAST_KNOWN_TIMEOUT)):
@@ -558,8 +596,8 @@ def find_console(state_path=None, hosts=None, data_port=DATA_PORT,
             if validated is not None:
                 _vport, version, _how = validated
                 if persist:
-                    save_state(ip, port, HOW_LAST_KNOWN, version,
-                               state_path)
+                    _persist(ip, port, HOW_LAST_KNOWN, version,
+                             state_path)
                 return (ip, port, HOW_LAST_KNOWN)
 
     if hosts is None:
@@ -574,7 +612,7 @@ def find_console(state_path=None, hosts=None, data_port=DATA_PORT,
     if hit is not None:
         ip, port, how, version = hit
         if persist:
-            save_state(ip, port, how, version, state_path)
+            _persist(ip, port, how, version, state_path)
         return (ip, port, how)
 
     # 2b. TCP-connect sweep fallback (Spike #1 --probe semantics),
@@ -603,7 +641,7 @@ def find_console(state_path=None, hosts=None, data_port=DATA_PORT,
         if validated is not None:
             found_port, version, how = validated
             if persist:
-                save_state(ip, found_port, how, version, state_path)
+                _persist(ip, found_port, how, version, state_path)
             return (ip, found_port, how)
 
     # 3. Nothing proven. Manual entry (manual_entry) remains the floor.
