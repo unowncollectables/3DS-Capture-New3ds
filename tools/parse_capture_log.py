@@ -905,6 +905,84 @@ def summarise(p):
     return s
 
 
+def plain_summary(p, s):
+    """A short plain-English read of a parsed capture.log, for the
+    Witness 3DS Capture screen (one sentence per line, no jargon).
+    Same data as print_report; nothing here is new measurement."""
+    out = []
+    b = p["boot"]
+    if b:
+        out.append("The capture module started (build %s)." % b["build"])
+    else:
+        out.append("No start-up line was found, so this may be a partial "
+                   "log (the 3DS may have been switched off mid-run).")
+    c = p["config"]
+    if c:
+        out.append("It was set to send %s screen(s) from the '%s' source, "
+                   "up to %d frames a second, on port %d."
+                   % (c["screens"], c["source"], c["fps_cap"], c["port"]))
+    for w in p["config_warns"]:
+        out.append("Config problem on line %d: the setting '%s' was "
+                   "ignored (%s)." % (w["line_no"], w["key"], w["reason"]))
+    if p["mem"]:
+        out.append("Memory for the module: %s."
+                   % ("fine" if p["mem"]["result"] == "OK"
+                      else "PROBLEM (%s)" % p["mem"]["result"]))
+    bad = [v for v in p["services"] if v["result"] != "GRANTED"]
+    if bad:
+        out.append("The 3DS refused these services: %s."
+                   % ", ".join(v["name"] for v in bad))
+    st = s["selftest_final"]
+    if st:
+        word = {"PASS": "passed", "DEGRADED": "passed with warnings",
+                "INERT": "could not run"}.get(st["result"],
+                                             st["result"].lower())
+        out.append("The module's own start-up check %s%s."
+                   % (word, " (%s)" % st["reason"] if st["reason"] else ""))
+    for ev in p["capture_events"]:
+        kv = ev["kv"]
+        if kv.get("state") == "LIVE":
+            out.append("Real %s screen capture went live." % kv.get("screen", ""))
+        elif kv.get("state") == "FALLBACK":
+            out.append("The %s screen fell back to the test pattern (%s)."
+                       % (kv.get("screen", ""), kv.get("reason", "unknown")))
+    sl = len(p["sleep_events"])
+    if sl:
+        out.append("Sleep/lid events seen: %d." % sl)
+    out.append("The 3DS was connected to %d time(s) and dropped %d time(s)."
+               % (s["client_connects"], s["client_gones"]))
+    if p["stats"]:
+        cf = s["cpu_frac"]
+        out.append("Over %d measuring windows the module used about %d%% "
+                   "of the CPU on average and up to %d%% at worst. %s"
+                   % (len(p["stats"]), round(cf["mean"] * 100),
+                      round(cf["max"] * 100),
+                      "That is inside the 25%% budget, so the game should "
+                      "not feel it." if cf["verdict"] == "PASS" else
+                      "That is over the 25% budget, so the game may "
+                      "stutter while streaming."))
+        out.append("Frames sent: %d. Frames dropped on the 3DS: %d (%.1f%%)."
+                   % (s["frames_ok_total"], s["frames_dropped_total"],
+                      s["drop_pct"]))
+    else:
+        out.append("There were no streaming statistics: no viewer stayed "
+                   "connected long enough for a measurement.")
+    n = s["ladder_transitions"]
+    if n:
+        out.append("The quality governor changed quality %d time(s) to "
+                   "keep the game smooth." % n)
+    if s["health_events"]:
+        out.append("WARNING: %d worker(s) got stuck and had to be "
+                   "restarted." % s["health_events"])
+    tr = s.get("triage") or {}
+    if tr.get("branch"):
+        out.append("This is a probe log; its diagnosis code is %s."
+                   % tr["branch"])
+        for a in tr.get("next_actions", []):
+            out.append("Next step: %s" % a)
+    return out
+
+
 def print_report(p, s):
     print("=== 3DSCAP capture.log summary ===")
     print("lines: %d total, %d STATS windows, %d unparsed 3DSCAP lines"
@@ -1243,6 +1321,13 @@ def selftest():
         ("1 connect / 1 gone", s["client_connects"] == 1
          and s["client_gones"] == 1),
         ("no unparsed", len(p["unparsed_3dscap"]) == 0),
+        ("plain summary: started, CPU over budget, frames dropped",
+         (lambda t: "started (build stream-1)" in t
+          and "over the 25% budget" in t and "dropped on the 3DS: 9" in t
+          and "refused" not in t)("\n".join(plain_summary(p, s)))),
+        ("plain summary: an empty parse still reads sensibly",
+         (lambda t: "No start-up line" in t and "no streaming statistics" in t)
+         ("\n".join(plain_summary(parse(""), summarise(parse("")))))),
         ("probe O1 branch", t_o1["branch"] == "O1"),
         ("probe FB SKIPPED reason parsed",
          p_o1["fb"] and p_o1["fb"][0]["reason"] == "no-session"),
@@ -1295,6 +1380,8 @@ def main(argv=None):
                     help="also write per-window telemetry as CSV")
     ap.add_argument("--json", action="store_true",
                     help="print the full parse + summary as JSON")
+    ap.add_argument("--plain", action="store_true",
+                    help="print a short plain-English summary instead")
     ap.add_argument("--selftest", action="store_true",
                     help="run the built-in fixture test and exit")
     args = ap.parse_args(argv)
@@ -1316,6 +1403,8 @@ def main(argv=None):
     s = summarise(p)
     if args.json:
         print(json.dumps({"parse": p, "summary": s}, indent=2))
+    elif args.plain:
+        print("\n".join(plain_summary(p, s)))
     else:
         print_report(p, s)
     if args.csv:
