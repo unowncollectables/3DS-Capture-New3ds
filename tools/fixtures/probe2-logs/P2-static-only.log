@@ -1,0 +1,41 @@
+3DSCAP BOOT build=probe-2 proto=WCF2 log=on vehicle=app-3dsx
+3DSCAP MEM requested=217600 allocated=217600 result=OK failed_row=none
+3DSCAP SVC name=srv: result=GRANTED code=0x00000000
+3DSCAP SVC name=fs:USER result=GRANTED code=0x00000000
+3DSCAP PROBE2 paths=V0,V1,V2,V3,V4,V5,V6,V7,V9 source=default-all
+3DSCAP PROBE2 try=fingerprint step=V0
+3DSCAP PROBE2 fingerprint vehicle=app-3dsx build=probe-2 kernel=0x02380000 mem_app=67108864 mem_sys=46137344 mem_base=20971520 tick_ms=1234
+3DSCAP PROBE2 try=census-all step=V1
+3DSCAP PROBE2 try=census va=0x90400468 label=bit31-regs
+3DSCAP PROBE2 census va=0x90400468 label=bit31-regs mapped=no readable=no state=6 perm=3 result=OK code=0x00000000
+3DSCAP PROBE2 try=census va=0x1F000000 label=static-vram
+3DSCAP PROBE2 census va=0x1F000000 label=static-vram mapped=yes readable=yes state=6 perm=3 result=OK code=0x00000000
+3DSCAP PROBE2 try=bit31-regs step=V2 va=0x90400468
+3DSCAP PROBE2 try=pixel-read method=bit31 va=0x98300000 bytes=64
+3DSCAP PROBE2 pixel-read method=bit31 result=SKIPPED reason=census-not-mapped
+3DSCAP PROBE2 try=pixel-read method=static-window va=0x1F000000 bytes=64
+3DSCAP PROBE2 pixel-read method=static-window bytes=64 result=OK checksum=0x00c0ffee12345678 nonzero_bytes=64
+3DSCAP FB read method=static-window result=OK checksum=0x00C0FFEE12345678 nonzero_bytes=287000
+3DSCAP PROBE2 try=gsp-session step=V5
+3DSCAP PROBE2 gsp-session result=OK code=0x00000000
+3DSCAP PROBE2 try=gsp-info method=import-capture step=V5
+3DSCAP PROBE2 gsp-info result=OK code=0x00000000 top_fb0=0x1F1E6000 top_fb1=0x1F1E6000 top_format=833 top_stride=720 bot_fb0=0x1F48F000 bot_fb1=0x1F48F000 bot_format=833 bot_stride=720
+3DSCAP PROBE2 gsp-info-xcheck top_va=0x1F1E6000 derived_pa=0x181E6000 v2_pa=0x18300000 match=no
+3DSCAP PROBE2 try=readhwregs-noright step=V5 offset=0x400468
+3DSCAP PROBE2 readhwregs-noright result=FAIL code=0xD8E06406 value=0x00000000
+3DSCAP PROBE2 try=try-acquire-right step=V6
+3DSCAP PROBE2 try-acquire-right result=FAIL code=0xD8E06406
+3DSCAP PROBE2 gx-transfer result=SKIPPED reason=right-unavailable
+3DSCAP PROBE2 try=backdoor step=V9
+3DSCAP PROBE2 POINT OF NO RETURN step=V9 method=svcCustomBackdoor svc=0x80
+3DSCAP PROBE2 backdoor-args src_pa=0x18300000 src_kva=0xD8300000 bytes=64 comparative=no
+3DSCAP PROBE2 backdoor result=FAIL reason=done-flag-clear
+3DSCAP PATH name=bit31-regs result=DENIED reason=census-not-mapped
+3DSCAP PATH name=bit31-pixels result=DENIED reason=census-not-mapped
+3DSCAP PATH name=static-window result=WORKS reason=full-frame-nonzero
+3DSCAP PATH name=gsp-info result=WORKS reason=import-capture-ok
+3DSCAP PATH name=gx-transfer result=DENIED reason=right-unavailable
+3DSCAP PATH name=backdoor result=DENIED reason=done-flag-clear
+3DSCAP DSP VERDICT tap=DENIED branch=C1-FAIL reason=no-area-mapped-readable
+3DSCAP PROBE VERDICT fb_access=static-window mem_ok=yes soc_ms=35 outcome=O3
+3DSCAP SELFTEST result=PASS reason=O3

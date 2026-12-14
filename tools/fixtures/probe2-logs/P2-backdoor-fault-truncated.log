@@ -1,0 +1,40 @@
+3DSCAP BOOT build=probe-2 proto=WCF2 log=on vehicle=app-3dsx
+3DSCAP MEM requested=217600 allocated=217600 result=OK failed_row=none
+3DSCAP SVC name=srv: result=GRANTED code=0x00000000
+3DSCAP SVC name=fs:USER result=GRANTED code=0x00000000
+3DSCAP PROBE2 paths=V0,V1,V2,V3,V4,V5,V6,V7,V9 source=default-all
+3DSCAP PROBE2 try=fingerprint step=V0
+3DSCAP PROBE2 fingerprint vehicle=app-3dsx build=probe-2 kernel=0x02380000 mem_app=67108864 mem_sys=46137344 mem_base=20971520 tick_ms=1234
+3DSCAP PROBE2 try=census-all step=V1
+3DSCAP PROBE2 try=census va=0x90400468 label=bit31-regs
+3DSCAP PROBE2 census va=0x90400468 label=bit31-regs mapped=yes readable=yes state=6 perm=3 result=OK code=0x00000000
+3DSCAP PROBE2 try=census va=0x1F000000 label=static-vram
+3DSCAP PROBE2 census va=0x1F000000 label=static-vram mapped=yes readable=yes state=6 perm=3 result=OK code=0x00000000
+3DSCAP PROBE2 try=bit31-regs step=V2 va=0x90400468
+3DSCAP FB top phys=0x18300000 bottom phys=0x18346500 result=ADDR_OK code=0x00000000
+3DSCAP PROBE2 bit31-regs top_a0=0x18300000 top_a1=0x18300000 top_sel=0x00000000 format=0x00000341 stride=720 bot_a0=0x18346500 bot_a1=0x18346500 bot_sel=0x00000000
+3DSCAP PROBE fb-sanity checks=nonzero,align,range,stable,coherent result=PASS failed=none
+3DSCAP PROBE2 frame-geometry format=0x00000341 stride=720 frame_bytes=288000
+3DSCAP PROBE2 try=census va=0x98300000 label=bit31-vram
+3DSCAP PROBE2 census va=0x98300000 label=bit31-vram mapped=yes readable=yes state=6 perm=3 result=OK code=0x00000000
+3DSCAP PROBE2 try=pixel-read method=bit31 va=0x98300000 bytes=64
+3DSCAP PROBE2 pixel-read method=bit31 bytes=64 result=OK checksum=0x00c0ffee12345678 nonzero_bytes=64
+3DSCAP FB read method=bit31 result=OK checksum=0x00C0FFEE12345678 nonzero_bytes=287000
+3DSCAP PROBE2 try=pixel-read method=static-window va=0x1F000000 bytes=64
+3DSCAP PROBE2 pixel-read method=static-window bytes=64 result=OK checksum=0x00c0ffee12345678 nonzero_bytes=64
+3DSCAP FB read method=static-window result=OK checksum=0x00C0FFEE12345678 nonzero_bytes=287000
+3DSCAP PROBE2 try=gsp-session step=V5
+3DSCAP PROBE2 gsp-session result=OK code=0x00000000
+3DSCAP PROBE2 try=gsp-info method=import-capture step=V5
+3DSCAP PROBE2 gsp-info result=OK code=0x00000000 top_fb0=0x1F1E6000 top_fb1=0x1F1E6000 top_format=833 top_stride=720 bot_fb0=0x1F48F000 bot_fb1=0x1F48F000 bot_format=833 bot_stride=720
+3DSCAP PROBE2 gsp-info-xcheck top_va=0x1F1E6000 derived_pa=0x181E6000 v2_pa=0x18300000 match=no
+3DSCAP PROBE2 try=readhwregs-noright step=V5 offset=0x400468
+3DSCAP PROBE2 readhwregs-noright result=FAIL code=0xD8E06406 value=0x00000000
+3DSCAP PROBE2 try=try-acquire-right step=V6
+3DSCAP PROBE2 try-acquire-right result=OK code=0x00000000
+3DSCAP PROBE2 gx-transfer src_kind=static-window src_va=0x1F000000 dst_va=0x14100000
+3DSCAP PROBE try=gx-transfer src=0x1F000000 bytes=288000 result=OK code=0x00000000
+3DSCAP FB read method=gx-transfer result=OK checksum=0x00C0FFEE12345678 nonzero_bytes=287000
+3DSCAP PROBE2 release-right result=OK code=0x00000000
+3DSCAP PROBE2 try=backdoor step=V9
+3DSCAP PROBE2 POINT OF NO RETURN step=V9 method=svcCustomBackdoor svc=0x80
