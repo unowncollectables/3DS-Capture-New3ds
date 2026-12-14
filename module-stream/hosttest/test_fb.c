@@ -108,7 +108,9 @@ static void test_fbconv(void) {
         CHECK(fbconv_bpp((uint32_t)fmt) == bpp, "bpp %s", fname[fmt]);
         for (int screen = 0; screen < 2; screen++) {
             int rows = screen ? 320 : 400;
-            for (int pad = 0; pad <= 24; pad += 24) {
+            static const int pads[3] = {0, 3, 24};   /* 3: unaligned rows */
+            for (int pi = 0; pi < 3; pi++) {
+                int pad = pads[pi];
                 uint32_t stride = 240u * (uint32_t)bpp + (uint32_t)pad;
                 struct FbDesc d = make_fb(fmt, rows, stride);
                 int full = check_frame(&d, rows, 0);
@@ -311,6 +313,32 @@ static void test_capture_dispatch(void) {
     capture_configure(CAPTURE_SOURCE_PATTERN, FBM_AUTO, 0, FBSEL_OWN);
     capture_init();
     capture_set_logger(NULL);
+}
+
+#include <time.h>
+static double now_s(void) {
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+void bench_fb(void) {
+    static const char *fname[5] = {"RGBA8", "BGR8", "RGB565", "RGB5A1", "RGBA4"};
+    for (int fmt = 0; fmt <= 2; fmt++) {
+        struct FbDesc d = make_fb(fmt, 400, 240u * (uint32_t)bpp_spec(fmt));
+        for (int half = 0; half <= 1; half++) {
+            int frames = 200, n = capture_slice_count(half);
+            double t0 = now_s();
+            for (int f = 0; f < frames; f++) {
+                int y0 = 0;
+                for (int s2 = 0; s2 < n; s2++) {
+                    int lines = capture_slice_lines_h(s2, half);
+                    fbconv_slice(&d, half ? 200 : 400, half, y0, lines, outbuf);
+                    y0 += lines;
+                }
+            }
+            printf("bench fbconv %-6s top %s: %.3f ms/frame (host)\n", fname[fmt],
+                   half ? "half" : "full", (now_s() - t0) * 1000.0 / frames);
+        }
+    }
 }
 
 void test_fb(int *checks, int *fails) {

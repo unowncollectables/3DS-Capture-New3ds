@@ -63,37 +63,24 @@ static inline void px(const uint8_t *p, uint32_t fmt, unsigned *r,
     }
 }
 
-/* Fast path: 1:1, one stored row (= one output column) at a time.
- * The slice's pixels in a stored row are contiguous, so each column
- * is a short sequential read; the switch is hoisted out of the loop. */
-#define COLUMN_LOOP(BODY)                                              \
-    for (int x = 0; x < out_w; x++) {                                  \
-        const uint8_t *p = d->base + (size_t)x * d->stride +           \
-                           (size_t)(239 - y0) * bpp;                   \
-        uint8_t *o = out + (size_t)x * 3;                              \
-        for (int y = 0; y < lines; y++, p -= bpp, o += ostride) {      \
-            BODY                                                       \
-        }                                                              \
-    }
-
-static void slice_1to1(const struct FbDesc *d, int out_w, int y0,
-                       int lines, uint8_t *out) {
-    const int bpp = fbconv_bpp(d->fmt);
-    const size_t ostride = (size_t)out_w * 3;
-    unsigned r, g, b;
-    switch (d->fmt) {
-    case FB_FMT_RGBA8:
-        COLUMN_LOOP(o[0] = p[3]; o[1] = p[2]; o[2] = p[1];)
-        break;
-    case FB_FMT_BGR8:
-        COLUMN_LOOP(o[0] = p[2]; o[1] = p[1]; o[2] = p[0];)
-        break;
-    default:
-        COLUMN_LOOP(px(p, d->fmt, &r, &g, &b);
-                    o[0] = (uint8_t)r; o[1] = (uint8_t)g; o[2] = (uint8_t)b;)
-        break;
+/* Copy one stored-row span into local memory. Framebuffer memory may
+ * be mapped uncached (the bit-31 window also covers IO registers), so
+ * the expensive part is the number of bus reads: aligned spans are
+ * fetched as 32-bit words (4x fewer reads than bytes). Slice spans
+ * start at element multiples of 8 and PA/stride are 8/4-aligned on
+ * every real layout, so the word path is the normal one. */
+static void copy_span(uint8_t *dst, const uint8_t *src, size_t bytes) {
+    if ((((uintptr_t)src | bytes) & 3u) == 0) {
+        const volatile uint32_t *s32 = (const volatile uint32_t *)(const void *)src;
+        uint32_t *d32 = (uint32_t *)(void *)dst;
+        for (size_t i = 0; i < bytes / 4; i++) d32[i] = s32[i];
+    } else {
+        const volatile uint8_t *s8 = src;
+        for (size_t i = 0; i < bytes; i++) dst[i] = s8[i];
     }
 }
+
+#define MAX_SPAN_PX 64          /* 32 output lines x vertical factor 2 */
 
 int fbconv_slice(const struct FbDesc *d, int out_w, int half, int y0,
                  int lines, uint8_t *out) {
@@ -102,33 +89,60 @@ int fbconv_slice(const struct FbDesc *d, int out_w, int half, int y0,
     int hf = d->rows / out_w;
     if (hf * out_w != d->rows || (hf != 1 && hf != 2 && hf != 4)) return -1;
     int vf = half ? 2 : 1;
-    if (y0 < 0 || (y0 + lines) * vf > 240) return -1;
+    if (y0 < 0 || (y0 + lines) * vf > 240 || lines * vf > MAX_SPAN_PX) return -1;
 
-    /* Whatever produced the framebuffer did so behind the compiler's
-     * back: make sure no earlier read of this memory is reused. */
-    __asm__ __volatile__("" ::: "memory");
-
-    if (hf == 1 && vf == 1) {
-        slice_1to1(d, out_w, y0, lines, out);
-        return 0;
-    }
     const int bpp = fbconv_bpp(d->fmt);
+    const int npx = lines * vf;                 /* display rows covered */
+    const int first_elem = 239 - (y0 * vf + npx - 1);
+    const size_t span = (size_t)npx * (size_t)bpp;
+    const size_t ostride = (size_t)out_w * 3;
     const unsigned n = (unsigned)(hf * vf);
-    for (int y = 0; y < lines; y++) {
-        int sy = (y0 + y) * vf;            /* first display row */
-        uint8_t *o = out + (size_t)y * (size_t)out_w * 3;
-        for (int x = 0; x < out_w; x++) {
+    /* span buffers: [dx][elem]; uint32_t for alignment */
+    uint32_t spanbuf[4][MAX_SPAN_PX];
+
+    for (int x = 0; x < out_w; x++) {
+        for (int dx = 0; dx < hf; dx++)
+            copy_span((uint8_t *)spanbuf[dx],
+                      d->base + (size_t)(x * hf + dx) * d->stride +
+                      (size_t)first_elem * (size_t)bpp, span);
+        uint8_t *o = out + (size_t)x * 3;
+        if (n == 1) {
+            /* element e of the span is display row y0+(npx-1-e) */
+            const uint8_t *sp = (const uint8_t *)spanbuf[0] + span - (size_t)bpp;
+            switch (d->fmt) {
+            case FB_FMT_RGBA8:
+                for (int y = 0; y < lines; y++, sp -= 4, o += ostride) {
+                    o[0] = sp[3]; o[1] = sp[2]; o[2] = sp[1];
+                }
+                break;
+            case FB_FMT_BGR8:
+                for (int y = 0; y < lines; y++, sp -= 3, o += ostride) {
+                    o[0] = sp[2]; o[1] = sp[1]; o[2] = sp[0];
+                }
+                break;
+            default:
+                for (int y = 0; y < lines; y++, sp -= bpp, o += ostride) {
+                    unsigned r, g, b;
+                    px(sp, d->fmt, &r, &g, &b);
+                    o[0] = (uint8_t)r; o[1] = (uint8_t)g; o[2] = (uint8_t)b;
+                }
+                break;
+            }
+            continue;
+        }
+        for (int y = 0; y < lines; y++, o += ostride) {
             unsigned ar = 0, ag = 0, ab = 0, r, g, b;
             for (int dx = 0; dx < hf; dx++) {
-                const uint8_t *row = d->base + (size_t)(x * hf + dx) * d->stride;
+                const uint8_t *sb = (const uint8_t *)spanbuf[dx];
                 for (int dy = 0; dy < vf; dy++) {
-                    px(row + (size_t)(239 - (sy + dy)) * bpp, d->fmt, &r, &g, &b);
+                    int e = npx - 1 - (y * vf + dy);
+                    px(sb + (size_t)e * (size_t)bpp, d->fmt, &r, &g, &b);
                     ar += r; ag += g; ab += b;
                 }
             }
-            o[x * 3 + 0] = (uint8_t)(ar / n);
-            o[x * 3 + 1] = (uint8_t)(ag / n);
-            o[x * 3 + 2] = (uint8_t)(ab / n);
+            o[0] = (uint8_t)(ar / n);
+            o[1] = (uint8_t)(ag / n);
+            o[2] = (uint8_t)(ab / n);
         }
     }
     return 0;
