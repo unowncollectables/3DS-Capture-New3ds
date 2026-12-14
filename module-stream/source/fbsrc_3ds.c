@@ -43,6 +43,8 @@ static int s_luma, s_vram, s_gsp;
 static Handle s_gsp_h;
 static uint32_t s_fcram_hi;
 
+static int s_flush_off;                /* flush SVC refused once */
+
 static uint32_t reg(uint32_t pa) {
     return *(const volatile uint32_t *)(uintptr_t)(pa | 0x80000000u);
 }
@@ -85,7 +87,21 @@ int fbsrc_init(int method, int select, char *info, size_t n) {
     s_select = select == FBSEL_BOTTOM ? FBSEL_BOTTOM : FBSEL_OWN;
     s_luma = detect_luma();
     s_vram = detect_vram_window();
+    /* FCRAM bound: the sum of the kernel's memory regions, raised to
+     * the physical size on a New 3DS (256 MB) -- the region sum can be
+     * smaller than the RAM that exists (e.g. an old-model title's
+     * memory layout), which would wrongly reject a real buffer as
+     * addr-range. Luma answers GetSystemInfo(0x10000, 0x201) with
+     * "is New 3DS"; without Luma it is 0 and the region sum stands. */
     s_fcram_hi = FCRAM_PA_LO + (uint32_t)osGetMemRegionSize(MEMREGION_ALL);
+    if (s_luma) {
+        s64 n3 = 0;
+        uint32_t phys_hi = FCRAM_PA_LO + 0x08000000u;   /* 128 MB */
+        if (R_SUCCEEDED(svcGetSystemInfo(&n3, 0x10000, 0x201)) && n3)
+            phys_hi = FCRAM_PA_LO + 0x10000000u;        /* 256 MB */
+        if (phys_hi > s_fcram_hi) s_fcram_hi = phys_hi;
+    }
+    s_flush_off = 0;
     int want_gsp = method == FBM_GSP || (method == FBM_AUTO && !s_luma);
     s_gsp = want_gsp ? open_gsp() : 0;
 
@@ -167,26 +183,50 @@ static const char *latch_gsp(int screen, int want_right, uint32_t *pa,
     return *pa ? NULL : "gsp-va";
 }
 
+/* One read of the registers that describe a screen. */
+struct RegSnap { uint32_t sel, fmt, stride, left, right; };
+
+static void snap_regs(int screen, struct RegSnap *r) {
+    r->sel = s_select == FBSEL_BOTTOM ? reg(PA_BOT_SEL)
+           : reg(screen ? PA_BOT_SEL : PA_TOP_SEL);
+    int b = r->sel & 1;
+    if (screen) {
+        r->fmt = reg(PA_BOT_FMT);
+        r->stride = reg(PA_BOT_STR);
+        r->left = reg(b ? PA_BOT_A1 : PA_BOT_A0);
+        r->right = 0;
+    } else {
+        r->fmt = reg(PA_TOP_FMT);
+        r->stride = reg(PA_TOP_STR);
+        r->left = reg(b ? PA_TOP_A1 : PA_TOP_A0);
+        r->right = reg(b ? PA_TOPR_A1 : PA_TOPR_A0);
+    }
+}
+
+/* The five registers are separate reads; a mode switch (2D <-> 3D,
+ * wide, a format change) landing between them would pair one mode's
+ * address with another's format or stride. Take two snapshots and
+ * accept only an identical pair (up to 3 tries, then "reg-unstable",
+ * which makes just this frame the pattern). */
 static const char *latch_regs(int screen, int want_right, uint32_t *pa,
                               uint32_t *fmt, uint32_t *stride, int *right) {
-    uint32_t sel = s_select == FBSEL_BOTTOM ? reg(PA_BOT_SEL)
-                 : reg(screen ? PA_BOT_SEL : PA_TOP_SEL);
-    int b = sel & 1;
+    struct RegSnap r1, r2;
+    int ok = 0;
+    snap_regs(screen, &r1);
+    for (int i = 0; i < 3 && !ok; i++) {
+        snap_regs(screen, &r2);
+        ok = memcmp(&r1, &r2, sizeof r1) == 0;
+        r1 = r2;
+    }
+    if (!ok) return "reg-unstable";
+    *fmt = r1.fmt;
+    *stride = r1.stride;
     *right = 0;
-    if (screen) {
-        *fmt = reg(PA_BOT_FMT);
-        *stride = reg(PA_BOT_STR);
-        *pa = reg(b ? PA_BOT_A1 : PA_BOT_A0);
+    if (!screen && want_right && (r1.fmt & FB_REG_FMT_3D) &&
+        r1.right && r1.right != r1.left) {
+        *pa = r1.right; *right = 1;
     } else {
-        *fmt = reg(PA_TOP_FMT);
-        *stride = reg(PA_TOP_STR);
-        uint32_t left = reg(b ? PA_TOP_A1 : PA_TOP_A0);
-        uint32_t rpa = reg(b ? PA_TOPR_A1 : PA_TOPR_A0);
-        if (want_right && (*fmt & FB_REG_FMT_3D) && rpa && rpa != left) {
-            *pa = rpa; *right = 1;
-        } else {
-            *pa = left;
-        }
+        *pa = r1.left;
     }
     return *pa ? NULL : "addr-zero";
 }
@@ -212,6 +252,20 @@ const char *fbsrc_latch(int screen, int want_right, struct FbLatch *out) {
     out->fmt_reg = fmt;
     out->is3d = screen == 0 && (fmt & FB_REG_FMT_3D) != 0;
     out->eye_right = right;
+    return NULL;
+}
+
+const char *fbsrc_cache_flush(const struct FbLatch *l) {
+    if (s_method < 0) return "no-method";
+    if (!s_vram) return "needs-ext-cxi";   /* SVC 0x54 is an -ext grant */
+    if (s_flush_off) return "refused";
+    uint32_t bytes = (uint32_t)fbconv_frame_bytes(l->d.fmt, l->d.stride, l->d.rows);
+    if (!l->d.base || !bytes) return "bad-latch";
+    if (R_FAILED(svcFlushProcessDataCache(CUR_PROCESS_HANDLE,
+                                          (u32)(uintptr_t)l->d.base, bytes))) {
+        s_flush_off = 1;                     /* e.g. a window the kernel */
+        return "refused";                    /* does not track: stop asking */
+    }
     return NULL;
 }
 

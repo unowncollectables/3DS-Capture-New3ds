@@ -27,7 +27,15 @@ const char *fbsrc_latch(int screen, int want_right, struct FbLatch *out) {
     if (g_fake.fail[screen]) return g_fake.fail[screen];
     *out = g_fake.latch[screen];
     if (screen == 0 && want_right && g_fake.has_right) *out = g_fake.right;
+    if (g_fake.flip_after && g_fake.latch_calls[screen] >= g_fake.flip_after)
+        out->pa = g_fake.alt_pa;
     return NULL;
+}
+
+const char *fbsrc_cache_flush(const struct FbLatch *l) {
+    (void)l;
+    g_fake.flush_calls++;
+    return g_fake.flush_fail;
 }
 
 void fbsrc_shutdown(void) {}

@@ -50,6 +50,16 @@ int fbsrc_init(int method, int select, char *info, size_t n);
  * *out is untouched. */
 const char *fbsrc_latch(int screen, int want_right, struct FbLatch *out);
 
+/* fb_cache=flush (default off): clean+invalidate this process's data
+ * cache over the latched frame before it is read, so a cached window
+ * (the static VRAM mapping is cached) cannot hand back a previous
+ * frame's lines. Clean+invalidate, never invalidate-only: an
+ * invalidate could discard dirty lines another core wrote to the same
+ * physical memory. Only the -ext CXI grants the SVC, so this refuses
+ * ("needs-ext-cxi") unless the -ext mapping was detected. Returns NULL
+ * on success, else a reason token. */
+const char *fbsrc_cache_flush(const struct FbLatch *l);
+
 void fbsrc_shutdown(void);
 
 #endif

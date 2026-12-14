@@ -10,6 +10,10 @@ struct FakeFb {
     struct FbLatch latch[2];
     int has_right;
     struct FbLatch right;
+    int flush_calls;
+    const char *flush_fail;        /* non-NULL: cache flush fails */
+    int flip_after;                /* >0: latch #n onward returns alt_pa */
+    uint32_t alt_pa;
 };
 extern struct FakeFb g_fake;
 #endif
