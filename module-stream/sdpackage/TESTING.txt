@@ -27,7 +27,8 @@ How every step works
      from the launcher.
   5. Copy 3ds-capture/capture.log off the SD card and keep it, named
      after the step (e.g. step10-capture.log). If the module crashed,
-     keep the log anyway -- it ends on the line that failed.
+     keep the log anyway -- it ends on the line that failed. The two
+     runs before it are kept as capture-1.log and capture-2.log.
 
 Swapping to the -ext build (steps 20-32) and back
 -------------------------------------------------
@@ -42,6 +43,37 @@ PC side: on Windows follow docs/WINDOWS-QUICKSTART.md in the repo
 (install Python, pip install -r requirements.txt, run the viewer). In
 the viewer press h for keys; s saves screenshots, r records video --
 handy for reporting what a step looked like.
+
+FREEZE HUNT (leaving the Homebrew Launcher froze the 3DS twice)
+-----------------------------------------------------------------
+The module now keeps the last 3 runs: capture.log (newest),
+capture-1.log, capture-2.log. So after a freeze: hold power to turn
+off, turn back on, and carry on -- just send all three logs at the end,
+plus a note of which test froze. Each log now has a "3DSCAP HB" line 4
+times a second, so the last line shows what the module was doing.
+
+With config 15 on the card (no SD swaps for A-E):
+  A  Fresh boot. Open the Homebrew Launcher but do NOT open the capture
+     launcher. Exit the Homebrew Launcher.      (control: no module)
+  B  Fresh boot. Start the module from 3dscapture-launcher, leave the
+     launcher (START), do NOT open Witness. Wait 10 s, then exit the
+     Homebrew Launcher.                         (module idle)
+  C  Fresh boot. Start the module, then press X (stop) in the
+     launcher, leave it, exit the Homebrew Launcher.
+                                                (module started+stopped)
+  D  Fresh boot. Start the module, connect Witness, watch 10 s, close
+     Witness, wait 5 s, exit the Homebrew Launcher.
+                                                (streamed, then idle)
+  E  Fresh boot. Start the module, connect Witness, and exit the
+     Homebrew Launcher WHILE it streams. Watch Witness: does its
+     picture keep moving after the 3DS screen freezes? (If yes, the
+     module is still alive and something else is stuck.)
+Then with an SD swap each:
+  F  config 17 + test E.     G  config 18 + test E.
+  H  -ext build + config 33 + test E.
+  I  config 00 (colour bars) + test E.
+Stop at the first test that does NOT freeze in F-I and say which.
+
 
 The steps
 ---------
@@ -82,20 +114,18 @@ The steps
     better). Log: CAPTURE init ... snapshot=on
 
 15  15-fb-bit31-hardened.txt  (default build)
-    Freeze hunt. Same picture as step 10. While streaming, EXIT the
-    Homebrew Launcher (or close a game) back to the HOME Menu -- that
-    froze the console in the first hardware run. Expect: the viewer
-    shows the colour bars for a moment, then the HOME Menu. Log:
-    CONFIG2 fb_gpu_guard=on encode_prio=low, CAPTURE init ...
-    gpu_guard=on pdn_gpu=0x..., then CAPTURE change ... lines around
-    the exit. If it still freezes, keep the log (it is now written
-    every 0.1 s) and send it.
+    Both screens (the bottom keeps coming at 2 fps even when the
+    stream slows right down). Do the FREEZE HUNT below with this one.
 
 16  16-fb-bit31-fast.txt  (default build)
     Speed A/B vs step 15: compare enc_ms_avg and the rung in STATS,
     and whether the picture looks worse.
 
-    During 10-16 also note: any ghosting/stale image, game slowdown,
+17  17-fb-bit31-poll-relax.txt  (default build)   freeze hunt test F
+18  18-fb-bit31-no-heartbeat.txt  (default build) freeze hunt test G
+33  33-ext-workers-core1.txt  (-ext build)        freeze hunt test H
+
+    During 10-18 also note: any ghosting/stale image, game slowdown,
     and the STATS lines (enc_ms_avg, peak1s_pct, fb_frames,
     pattern_frames).
 

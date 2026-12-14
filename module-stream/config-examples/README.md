@@ -15,12 +15,15 @@ the module streams the synthetic test pattern exactly as before.
 | `14-fb-bit31-snapshot.txt` | `3dscapture.cxi` | tearing A/B: half-res frames read in one burst (`fb_snapshot=on`) |
 | `15-fb-bit31-hardened.txt` | `3dscapture.cxi` | freeze hunt: GPU power guard + low encoder priority, then exit an app to HOME |
 | `16-fb-bit31-fast.txt` | `3dscapture.cxi` | speed A/B: fast DCT, burst reads, encoder reuse, 40 % CPU budget |
+| `17-fb-bit31-poll-relax.txt` | `3dscapture.cxi` | freeze A/B: capture/network threads below the game, slower polling |
+| `18-fb-bit31-no-heartbeat.txt` | `3dscapture.cxi` | freeze A/B: no heartbeat SD writes |
 | `20-ext-fb-vram.txt` | `3dscapture-ext.cxi` | pixels through the read-only VRAM window |
 | `21-ext-fb-gsp.txt` | `3dscapture-ext.cxi` | addresses from gsp::Gpu instead of registers |
 | `22-ext-fb-vram-cacheflush.txt` | `3dscapture-ext.cxi` | only if 20 ghosts: flush the cached VRAM view first (`fb_cache=flush`) |
 | `30-ext-sleep-pause.txt` | `3dscapture-ext.cxi` | pause while the lid is shut |
 | `31-ext-encode-core1.txt` | `3dscapture-ext.cxi` | encoder on core 1 |
 | `32-ext-encode-core2.txt` | `3dscapture-ext.cxi` | encoder on New 3DS core 2 |
+| `33-ext-workers-core1.txt` | `3dscapture-ext.cxi` | freeze A/B: all worker threads on core 1 |
 
 `tools/run_all_selftests.py` checks that every key here is one the
 module actually parses.
@@ -45,3 +48,15 @@ changed; and the log is flushed every 100 ms.
 Note on `ladder_variant=pinned` (shown as `ladder=pinned` in the
 CONFIG line): it picks the rung TABLE (PROTOCOL's R0..R5). It never
 locks the rung; the governor always moves along the table with load.
+
+## Hardware round 2 keys
+
+| Key | Values | What it does |
+|---|---|---|
+| `heartbeat` | `on` (default) / `off` | a `3DSCAP HB` line every 250 ms: where each thread is, flushed at once |
+| `poll_relax` | `off` (default) / `on` | capture + network threads at 0x3D (below the game) polling 5-50 ms |
+| `worker_core` | `default` / `1` | capture, encoder and network threads on core 1 (-ext CXI only; falls back) |
+| `bottom_floor_fps` | 0..10, default 0 | with `screens=both`, the bottom never drops below this rate (PROTOCOL has it off at R4/R5) |
+
+The module also logs every srv notification it receives
+(`3DSCAP SRV notification id=0x...`).

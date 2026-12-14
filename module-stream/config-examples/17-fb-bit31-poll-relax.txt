@@ -1,0 +1,12 @@
+# Freeze hunt A/B (hardware round 2): step 15 plus poll_relax=on. The
+# module's capture and network threads normally wake every 2-10 ms at a
+# priority above the game; this drops them below the game (0x3D) and
+# polls every 5-50 ms instead. Test: stream, then EXIT the Homebrew
+# Launcher back to the HOME Menu.
+capture_source=fb
+fb_method=bit31
+screens=both
+bottom_floor_fps=2
+fb_gpu_guard=on
+encode_prio=low
+poll_relax=on

@@ -1,0 +1,12 @@
+# Freeze hunt A/B (hardware round 2, -ext build): every worker thread
+# (capture, encoder, network) on core 1 instead of the game's core 0,
+# plus poll_relax. The log says "CORE workers ... net_on_core1=yes" if
+# it took. Test: stream, then EXIT the Homebrew Launcher.
+capture_source=fb
+fb_method=bit31
+screens=both
+bottom_floor_fps=2
+fb_gpu_guard=on
+encode_prio=low
+poll_relax=on
+worker_core=1
