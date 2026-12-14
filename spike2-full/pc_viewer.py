@@ -243,14 +243,42 @@ def receiver(sock, out_q, stop):
                     drgb, dw, dh = upscale_to_display(
                         rgb, sid, hdr["width"], hdr["height"])
                     out_q.put(("frame", sid, drgb, dw, dh,
-                               hdr["resolution_label"]))
+                               hdr["resolution_label"], len(payload)))
             out_q.put(("stats", dict(stats["last"]), dict(stats["dropped"]),
                        stats["corrupt"]))
     except (OSError, ConnectionError, DesyncError, RuntimeError) as e:
         if not stop.is_set():
             out_q.put(("end", f"{type(e).__name__}: {e}"))
 
-def view(ip, port=None, scale=2, use_probe=True, timeout=10.0):
+def format_status(fps, kbps, dropped, corrupt, res, idle_s):
+    """One status-bar line (pure; covered by --selftest).
+    fps: {sid: frames/s}; kbps: payload kilobits/s; dropped: {sid: n};
+    res: {sid: label}; idle_s: seconds since the last frame (None =
+    no frame yet)."""
+    parts = ["top %.1f fps" % fps.get(0, 0.0), "bottom %.1f fps" % fps.get(1, 0.0),
+             "%.0f kbit/s" % kbps,
+             "dropped top=%d bottom=%d" % (dropped.get(0, 0), dropped.get(1, 0)),
+             "corrupt %d" % corrupt]
+    if res:
+        parts.append("res " + ", ".join(res[k] for k in sorted(res)))
+    if idle_s is None:
+        parts.append("waiting for the first frame")
+    elif idle_s >= 2.0:
+        parts.append("no frames for %.0f s (lid shut with sleep_pause=on? Wi-Fi?)" % idle_s)
+    return " | ".join(parts)
+
+def save_screenshot(images, prefix=None):
+    """Save the newest decoded frame of each screen as PNG; returns paths.
+    images: {sid: (rgb_bytes, w, h)}."""
+    prefix = prefix or time.strftime("3dscap-%Y%m%d-%H%M%S")
+    paths = []
+    for sid, (rgb, w, h) in sorted(images.items()):
+        path = "%s-%s.png" % (prefix, SCREENS[sid][0])
+        Image.frombytes("RGB", (w, h), rgb).save(path)
+        paths.append(path)
+    return paths
+
+def view(ip, port=None, scale=2, use_probe=True, timeout=10.0, layout="stacked"):
     import queue
     import tkinter as tk
     if port is None:
@@ -263,22 +291,38 @@ def view(ip, port=None, scale=2, use_probe=True, timeout=10.0):
     sock.settimeout(1.0)   # short, so the receiver can notice `stop`
     root = tk.Tk(); root.title("witnesscast-spike2-full viewer (WCF2)")
     labels = {}
+    screens = tk.Frame(root); screens.pack()
     for sid in (0, 1):
         name, w, h = SCREENS[sid]
         img = tk.PhotoImage(width=w * scale, height=h * scale)
-        lbl = tk.Label(root, image=img, text=name, compound="top")
-        lbl.pack(); labels[sid] = lbl
+        lbl = tk.Label(screens, image=img, text=name, compound="top")
+        lbl.pack(side="left" if layout == "side" else "top", anchor="n")
+        labels[sid] = lbl
+    status = tk.Label(root, text="connecting...", anchor="w", font=("TkFixedFont", 9))
+    status.pack(fill="x")
+    tk.Label(root, text="s = save PNG screenshot   q / Esc = quit", anchor="w",
+             font=("TkFixedFont", 8), fg="gray40").pack(fill="x")
+    latest = {}
     out_q = queue.Queue(maxsize=8)
     stop = threading.Event()
     threading.Thread(target=receiver, args=(sock, out_q, stop), daemon=True).start()
     st = {"n": {0: 0, 1: 0}, "t": time.time(), "last": {}, "dropped": {0: 0, 1: 0},
-          "corrupt": 0, "res": {}}
+          "corrupt": 0, "res": {}, "bytes": 0, "last_frame": None}
     def on_close():
         stop.set()
         try: sock.close()
         except OSError: pass
         root.destroy()
     root.protocol("WM_DELETE_WINDOW", on_close)
+    def on_key(ev):
+        if ev.keysym in ("q", "Escape"):
+            on_close()
+        elif ev.keysym == "s" and latest:
+            try:
+                status.configure(text="saved " + ", ".join(save_screenshot(latest)))
+            except OSError as e:
+                status.configure(text=f"screenshot failed: {e}")
+    root.bind("<Key>", on_key)
     def pump():
         newest = {}
         try:
@@ -291,19 +335,24 @@ def view(ip, port=None, scale=2, use_probe=True, timeout=10.0):
                     return
         except queue.Empty:
             pass
-        for sid, (_k, _s, drgb, dw, dh, label) in newest.items():
+        for sid, (_k, _s, drgb, dw, dh, label, nbytes) in newest.items():
             new = tk.PhotoImage(data=display_ppm(drgb, dw, dh, 1 if scale == 1 else scale))
             labels[sid].configure(image=new, text=label)
             labels[sid].image = new
+            latest[sid] = (drgb, dw, dh)
             st["n"][sid] += 1; st["res"][sid] = label
+            st["bytes"] += nbytes; st["last_frame"] = time.time()
         now = time.time()
         if now - st["t"] >= 1.0:
             dt = now - st["t"]
             res = "; ".join(st["res"][s] for s in sorted(st["res"])) or "no frames yet"
-            root.title(f"witnesscast-spike2-full {ip} -- top {st['n'][0]/dt:.1f} fps "
-                       f"bottom {st['n'][1]/dt:.1f} fps corrupt={st['corrupt']} "
-                       f"dropped={st['dropped']} counters={st['last']} res: {res}")
-            st["n"] = {0: 0, 1: 0}; st["t"] = now
+            root.title(f"3DS Capture viewer {ip} -- top {st['n'][0]/dt:.1f} fps "
+                       f"bottom {st['n'][1]/dt:.1f} fps res: {res}")
+            idle = None if st["last_frame"] is None else now - st["last_frame"]
+            status.configure(text=format_status(
+                {k: v / dt for k, v in st["n"].items()}, st["bytes"] * 8 / 1000.0 / dt,
+                st["dropped"], st["corrupt"], st["res"], idle))
+            st["n"] = {0: 0, 1: 0}; st["t"] = now; st["bytes"] = 0
         root.after(15, pump)
     root.after(15, pump); root.mainloop()
     stop.set()
@@ -498,6 +547,19 @@ def selftest(pairs=10, corrupt_top_counter=5):
         name, w, h = SCREENS[sid]
         with open(os.path.join(outdir, f"selftest-{name}.ppm"), "wb") as fh:
             fh.write(b"P6\n%d %d\n255\n" % (w, h) + rgb)
+    # viewer polish (review pass 2): status line + screenshot helper
+    line = format_status({0: 29.96, 1: 10.0}, 1234.4, {0: 1, 1: 0}, 2,
+                         {0: "top 400x240", 1: "bottom 160x120 (half)"}, 0.1)
+    assert line.startswith("top 30.0 fps | bottom 10.0 fps | 1234 kbit/s | dropped top=1 bottom=0 | corrupt 2"), line
+    assert "res top 400x240, bottom 160x120 (half)" in line and "no frames" not in line, line
+    assert "no frames for 5 s" in format_status({}, 0, {}, 0, {}, 5.0)
+    assert "waiting for the first frame" in format_status({}, 0, {}, 0, {}, None)
+    shots = save_screenshot({sid: (rgb, SCREENS[sid][1], SCREENS[sid][2])
+                             for sid, rgb in decoded.items()},
+                            prefix=os.path.join(outdir, "selftest-shot"))
+    for path in shots:
+        with Image.open(path) as im:
+            assert im.size == (SCREENS[0][1], SCREENS[0][2]) or im.size == (SCREENS[1][1], SCREENS[1][2])
     print(f"PASS selftest wcf2 packets={total_packets} header_parse=ok packing_vector=ok crc_vector=ok "
           f"crc_corrupt_dropped={corrupt} (top counter {corrupt_top_counter}, no crash, framing intact) "
           f"counters_top={good[0]} counters_bottom={good[1]} gap_top={gap_top} "
@@ -505,6 +567,7 @@ def selftest(pairs=10, corrupt_top_counter=5):
           f" half_res=6_frames_ok labels={half_labels} malformed_rejected={len(bad)}"
           f" f_p1_checks={fp1_checks} forged_end_rejected=1 genuine_end_ok=1"
           f" f_p2_checks={fp2_checks} gap_dropped={ac_dropped}"
+          f" status_line=ok screenshots={len(shots)}"
           f" artifacts={outdir}/selftest-top.ppm,{outdir}/selftest-bottom.ppm")
     return 0
 
@@ -520,6 +583,8 @@ def main(argv=None):
     ap.add_argument("--no-probe", action="store_true", help="skip the discovery probe and connect straight to --port/39733")
     ap.add_argument("--scale", type=int, choices=(1, 2, 3), default=2, help="window zoom factor (default 2)")
     ap.add_argument("--timeout", type=float, default=10.0, help="TCP connect timeout in seconds (default 10)")
+    ap.add_argument("--layout", choices=("stacked", "side"), default="stacked",
+                    help="stacked (like the console, default) or side-by-side screens")
     a = ap.parse_args(argv)
     if a.selftest: return selftest()
     if not a.ip: ap.error("console IP address required (or --selftest)")
@@ -530,7 +595,8 @@ def main(argv=None):
     if Image is None:
         print("Pillow is required: pip install -r requirements.txt", file=sys.stderr); return 2
     try:
-        view(a.ip, port=a.port, scale=a.scale, use_probe=not a.no_probe, timeout=a.timeout)
+        view(a.ip, port=a.port, scale=a.scale, use_probe=not a.no_probe, timeout=a.timeout,
+             layout=a.layout)
     except OSError as e:
         print(f"could not connect to {a.ip}: {e}", file=sys.stderr); return 1
     return 0
