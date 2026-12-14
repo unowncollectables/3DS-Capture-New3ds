@@ -922,8 +922,16 @@ def run_selftest():
               == b"\x89PNG\r\n\x1a\n"
               for s in ("WORKING", "CRASHED", "DISCONNECTED", "WARN")))
     _tray = wtray.TrayIcon()
-    check("tray is a graceful no-op off Windows",
-          _tray.start() is False and not _tray.available)
+    if os.name != "nt":
+        check("tray is a graceful no-op off Windows",
+              _tray.start() is False and not _tray.available)
+    else:
+        # on Windows start() really registers a tray icon, which a
+        # headless selftest must not do (it also made this check
+        # fail on the very PC the app is for)
+        check("tray: not started by the headless selftest, state "
+              "calls are safe before start",
+              not _tray.available)
     _tray.set_state("CRASHED")
     _tray.stop()
 
