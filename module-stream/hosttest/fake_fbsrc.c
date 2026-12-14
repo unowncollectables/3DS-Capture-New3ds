@@ -38,4 +38,12 @@ const char *fbsrc_cache_flush(const struct FbLatch *l) {
     return g_fake.flush_fail;
 }
 
+void fbsrc_set_gpu_guard(int on) { g_fake.gpu_guard = on; }
+
+const char *fbsrc_revalidate(int screen, const struct FbLatch *l) {
+    (void)screen; (void)l;
+    g_fake.reval_calls++;
+    return g_fake.reval_fail;
+}
+
 void fbsrc_shutdown(void) {}

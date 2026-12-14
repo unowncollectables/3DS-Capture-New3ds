@@ -32,6 +32,35 @@ uint32_t fbconv_frame_bytes(uint32_t fmt, uint32_t stride, int rows) {
     return (uint32_t)(rows - 1) * stride + 240u * (uint32_t)bpp;
 }
 
+int fbconv_region(uint32_t pa, uint32_t bytes, uint32_t fcram_hi) {
+    if (!bytes) return 0;
+    uint32_t end = pa + bytes;
+    if (end < pa) return 0;                        /* wraps */
+    if (pa >= FBCONV_VRAM_LO && end <= FBCONV_VRAM_HI)
+        return FBCONV_REGION_VRAM;
+    if (fcram_hi > FBCONV_FCRAM_LO && pa >= FBCONV_FCRAM_LO && end <= fcram_hi)
+        return FBCONV_REGION_FCRAM;
+    return 0;
+}
+
+const char *fbconv_validate(int screen, uint32_t pa, uint32_t fmt_reg,
+                            uint32_t stride, uint32_t fcram_hi) {
+    if (!pa) return "addr-zero";
+    if (pa == 0xFFFFFFFFu || fmt_reg == 0xFFFFFFFFu || stride == 0xFFFFFFFFu)
+        return "reg-garbage";                      /* bus/float value */
+    int rows = fbconv_rows(screen, fmt_reg);
+    uint32_t fmt = fmt_reg & 7;
+    const char *why = fbconv_check(fmt, stride, rows);
+    if (why) return why;
+    if (pa & 7) return "addr-align";
+    if (!fbconv_region(pa, fbconv_frame_bytes(fmt, stride, rows), fcram_hi))
+        return "addr-range";
+    return NULL;
+}
+
+static int s_burst;
+void fbconv_set_burst(int on) { s_burst = on ? 1 : 0; }
+
 /* One stored pixel -> expanded RGB. Byte reads only (no alignment
  * assumptions; BGR8 rows are not word aligned). */
 static inline void px(const uint8_t *p, uint32_t fmt, unsigned *r,
@@ -70,6 +99,19 @@ static inline void px(const uint8_t *p, uint32_t fmt, unsigned *r,
  * start at element multiples of 8 and PA/stride are 8/4-aligned on
  * every real layout, so the word path is the normal one. */
 static void copy_span(uint8_t *dst, const uint8_t *src, size_t bytes) {
+    if (s_burst && (((uintptr_t)src | (uintptr_t)dst | bytes) & 3u) == 0) {
+        const uint32_t *s32 = (const uint32_t *)(const void *)src;
+        uint32_t *d32 = (uint32_t *)(void *)dst;
+        size_t n = bytes / 4, i = 0;
+        for (; i + 8 <= n; i += 8) {
+            uint32_t a = s32[i], b = s32[i + 1], c = s32[i + 2], d = s32[i + 3];
+            uint32_t e = s32[i + 4], f = s32[i + 5], g = s32[i + 6], h = s32[i + 7];
+            d32[i] = a; d32[i + 1] = b; d32[i + 2] = c; d32[i + 3] = d;
+            d32[i + 4] = e; d32[i + 5] = f; d32[i + 6] = g; d32[i + 7] = h;
+        }
+        for (; i < n; i++) d32[i] = s32[i];
+        return;
+    }
     if ((((uintptr_t)src | bytes) & 3u) == 0) {
         const volatile uint32_t *s32 = (const volatile uint32_t *)(const void *)src;
         uint32_t *d32 = (uint32_t *)(void *)dst;

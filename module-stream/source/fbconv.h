@@ -80,4 +80,28 @@ uint32_t fbconv_frame_bytes(uint32_t fmt, uint32_t stride, int rows);
 int fbconv_slice(const struct FbDesc *d, int out_w, int half, int y0,
                  int lines, uint8_t *out);
 
+/* Physical regions a framebuffer may live in (hardware round 1).
+ * Returns FBCONV_REGION_VRAM / _FCRAM if [pa, pa+bytes) lies wholly
+ * inside VRAM (0x18000000..0x18600000) or FCRAM (0x20000000..fcram_hi),
+ * else 0. bytes == 0, a wrapping range, or fcram_hi below FCRAM's base
+ * are all rejected. Pure, so the host tests pin it. */
+#define FBCONV_VRAM_LO   0x18000000u
+#define FBCONV_VRAM_HI   0x18600000u
+#define FBCONV_FCRAM_LO  0x20000000u
+#define FBCONV_REGION_VRAM  1
+#define FBCONV_REGION_FCRAM 2
+int fbconv_region(uint32_t pa, uint32_t bytes, uint32_t fcram_hi);
+
+/* Full validation of one latched screen before any pixel is read:
+ * format/stride/rows sane (fbconv_check), stride*rows fits a region,
+ * pa 8-byte aligned. NULL if readable, else a reason token. */
+const char *fbconv_validate(int screen, uint32_t pa, uint32_t fmt_reg,
+                            uint32_t stride, uint32_t fcram_hi);
+
+/* fb_burst=on (default off): aligned spans are copied 8 words per
+ * loop through a plain (non-volatile) pointer so the compiler emits
+ * LDM bursts instead of single LDRs. Same bytes, fewer bus
+ * transactions on an uncached window. */
+void fbconv_set_burst(int on);
+
 #endif

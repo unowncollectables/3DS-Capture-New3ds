@@ -563,10 +563,174 @@ static void test_fb_jpeg_chain(void) {
     capture_init();
 }
 
+/* ---- hardware round 1: read validation, backoff, settle, revalidate ---- */
+static uint32_t fake_now;
+static uint32_t fake_clock(void) { return fake_now; }
+
+static void test_validate(void) {
+    const uint32_t HI = 0x30000000u;        /* New 3DS, 256 MB */
+    /* the geometries Nate's console actually showed (step 10 log) */
+    CHECK(fbconv_validate(0, 0x20000000u, 0x80142, 480, HI) == NULL, "HBL top rgb565 ok");
+    CHECK(fbconv_validate(0, 0x2008CA00u, 0x80121, 720, HI) == NULL, "HBL top 3D bgr8 ok");
+    CHECK(fbconv_validate(1, 0x20119400u, 0x80101, 720, HI) == NULL, "bottom bgr8 ok");
+    /* transition garbage */
+    CHECK(!strcmp(fbconv_validate(0, 0, 0x80142, 480, HI), "addr-zero"), "pa 0");
+    CHECK(!strcmp(fbconv_validate(0, 0xFFFFFFFFu, 0x80142, 480, HI), "reg-garbage"), "pa all ones");
+    CHECK(!strcmp(fbconv_validate(0, 0x20000000u, 0xFFFFFFFFu, 480, HI), "reg-garbage"), "fmt all ones");
+    CHECK(!strcmp(fbconv_validate(0, 0x20000000u, 0x80142, 0, HI), "stride-small"), "stride 0");
+    CHECK(!strcmp(fbconv_validate(0, 0x20000000u, 0x80147, 480, HI), "bad-format"), "fmt 7");
+    CHECK(!strcmp(fbconv_validate(0, 0x20000000u, 0x80142, 8192, HI), "stride-large"), "stride huge");
+    CHECK(!strcmp(fbconv_validate(0, 0x20000004u, 0x80142, 480, HI), "addr-align"), "pa misaligned");
+    /* stride*rows must fit: last 100 KB of FCRAM cannot hold 192 KB */
+    CHECK(!strcmp(fbconv_validate(0, HI - 100000u, 0x80142, 480, HI), "addr-range"), "over-reads FCRAM end");
+    CHECK(!strcmp(fbconv_validate(0, 0x2FFE0000u, 0x80120, 4096, HI), "addr-range"), "wide stride over-read");
+    /* 128 MB bound (old model): the extended FCRAM is out of range */
+    CHECK(!strcmp(fbconv_validate(0, 0x28000000u, 0x80142, 480, 0x28000000u), "addr-range"), "beyond 128 MB");
+    /* gaps between regions */
+    CHECK(!strcmp(fbconv_validate(0, 0x1F000000u, 0x80142, 480, HI), "addr-range"), "QTM/IO gap");
+    CHECK(!strcmp(fbconv_validate(0, 0x10400000u, 0x80142, 480, HI), "addr-range"), "IO registers");
+    CHECK(!strcmp(fbconv_validate(0, 0x185F0000u, 0x80142, 480, HI), "addr-range"), "crosses VRAM end");
+    uint32_t vbytes = fbconv_frame_bytes(2, 480, 400);
+    CHECK(fbconv_validate(0, FBCONV_VRAM_HI - ((vbytes + 7u) & ~7u), 0x80142, 480, HI) == NULL, "fits VRAM end");
+    CHECK(fbconv_region(0xFFFFF000u, 0x2000u, HI) == 0, "wrapping range rejected");
+    CHECK(fbconv_region(0x20000000u, 0, HI) == 0, "zero bytes rejected");
+    CHECK(fbconv_region(0x20000000u, 16, 0) == 0, "no FCRAM bound -> FCRAM rejected");
+    CHECK(fbconv_region(0x18000000u, 16, 0) == FBCONV_REGION_VRAM, "VRAM ok without FCRAM bound");
+}
+
+static void test_burst_identity(void) {
+    static uint8_t a[400 * 32 * 3], b[400 * 32 * 3];
+    int bad = 0;
+    for (int fmt = 0; fmt <= 4; fmt++) {
+        for (int i = 0; i < (int)sizeof(fbmem); i++) fbmem[i] = rnd8();
+        struct FbDesc d = { fbmem, (uint32_t)fmt, 240u * (uint32_t)bpp_spec(fmt), 400 };
+        for (int half = 0; half <= 1; half++)
+            for (int y0 = 0; y0 < (half ? 120 : 240); y0 += 32) {
+                int lines = (half ? 120 : 240) - y0 < 32 ? (half ? 120 : 240) - y0 : 32;
+                int w = half ? 200 : 400;
+                fbconv_set_burst(0);
+                int r1 = fbconv_slice(&d, w, half, y0, lines, a);
+                fbconv_set_burst(1);
+                int r2 = fbconv_slice(&d, w, half, y0, lines, b);
+                if (r1 || r2 || memcmp(a, b, (size_t)w * lines * 3)) bad++;
+            }
+    }
+    fbconv_set_burst(0);
+    CHECK(bad == 0, "fb_burst output byte-identical (%d mismatches)", bad);
+}
+
+static void test_round1_guards(void) {
+    capture_set_logger(tlog);
+    memset(&g_fake, 0, sizeof(g_fake));
+    g_fake.init_ret = FBM_BIT31;
+    fill565(fbA, 400, 0xF800);
+    fill565(fbB, 400, 0x07E0);
+    fill565(fbBot, 320, 0xFFFF);
+    g_fake.latch[0] = latch_for(fbA, 400, 0x20000000);
+    g_fake.latch[1] = latch_for(fbBot, 320, 0x20119400);
+    fake_now = 1000;
+    capture_set_clock(fake_clock);
+    capture_set_gpu_guard(1);
+    nlogs = 0;
+    capture_configure(CAPTURE_SOURCE_FB, FBM_BIT31, 0, FBSEL_OWN);
+    capture_init();
+    CHECK(g_fake.gpu_guard == 1, "gpu guard passed to fbsrc before init");
+    capture_slice_scaled(0, 0, 0, 0, outbuf);
+    CHECK(all_px(outbuf, 400, 32, 255, 0, 0), "live before the transition");
+    for (int s = 1; s < 8; s++) capture_slice_scaled(0, s, 0, 0, outbuf);
+    CHECK(g_fake.reval_calls == 7, "every later slice revalidates (%d)", g_fake.reval_calls);
+
+    /* backoff: a failed latch stops ALL register access for 250 ms,
+     * doubling while it keeps failing */
+    g_fake.fail[0] = "addr-range";
+    int lc = g_fake.latch_calls[0];
+    capture_slice_scaled(0, 0, 1, 0, outbuf);
+    CHECK(g_fake.latch_calls[0] == lc + 1, "first failure latches once");
+    fake_now += 100; capture_slice_scaled(0, 0, 2, 0, outbuf);
+    fake_now += 149; capture_slice_scaled(0, 0, 3, 0, outbuf);
+    CHECK(g_fake.latch_calls[0] == lc + 1, "no register reads during backoff");
+    fake_now += 1; capture_slice_scaled(0, 0, 4, 0, outbuf);
+    CHECK(g_fake.latch_calls[0] == lc + 2, "retries after 250 ms");
+    fake_now += 499; capture_slice_scaled(0, 0, 5, 0, outbuf);
+    CHECK(g_fake.latch_calls[0] == lc + 2, "second backoff is 500 ms");
+    g_fake.fail[0] = NULL;
+    fake_now += 1; capture_slice_scaled(0, 0, 6, 0, outbuf);
+    CHECK(all_px(outbuf, 400, 32, 255, 0, 0), "recovers after backoff");
+    uint32_t skipped = 0, mid = 0;
+    capture_guard_counters(&skipped, &mid);
+    CHECK(skipped == 3, "skipped frames counted (%u)", skipped);
+    for (int i = 0; i < 20; i++) {               /* backoff caps at 2 s */
+        g_fake.fail[0] = "reg-unstable";
+        fake_now += 5000; capture_slice_scaled(0, 0, 7, 0, outbuf);
+    }
+    g_fake.fail[0] = NULL;
+    lc = g_fake.latch_calls[0];
+    fake_now += 1999; capture_slice_scaled(0, 0, 8, 0, outbuf);
+    CHECK(g_fake.latch_calls[0] == lc, "max backoff holds to 2 s");
+    fake_now += 1; capture_slice_scaled(0, 0, 9, 0, outbuf);
+    CHECK(all_px(outbuf, 400, 32, 255, 0, 0), "and not longer");
+
+    /* settle: an app exit changes fmt/stride -> 300 ms of pattern, no
+     * pixel read, a change line in the log */
+    nlogs = 0;
+    g_fake.latch[0] = latch_for(fbB, 400, 0x18000000);
+    g_fake.latch[0].fmt_reg = 0x80121; g_fake.latch[0].d.fmt = FB_FMT_BGR8;
+    g_fake.latch[0].d.stride = 720;
+    capture_slice_scaled(0, 0, 10, 0, outbuf);
+    synth_slice_scaled(0, 0, 10, 0, pat);
+    CHECK(!memcmp(outbuf, pat, 400 * 32 * 3), "geometry change -> pattern frame");
+    CHECK(log_count("CAPTURE change screen=top kind=geometry pa=0x18000000 fmt=0x80121") == 1, "change line logged");
+    lc = g_fake.latch_calls[0];
+    fake_now += 299; capture_slice_scaled(0, 0, 11, 0, outbuf);
+    CHECK(g_fake.latch_calls[0] == lc, "nothing read while settling");
+    g_fake.latch[0] = latch_for(fbB, 400, 0x18000000);     /* settles as rgb565 */
+    fake_now += 1; capture_slice_scaled(0, 0, 12, 0, outbuf);
+    CHECK(log_count("kind=geometry") == 1, "second change inside 1 s rate-limited");
+    fake_now += 300; capture_slice_scaled(0, 0, 13, 0, outbuf);
+    CHECK(all_px(outbuf, 400, 32, 0, 255, 0), "reads again once geometry is stable");
+    fake_now += 1000;
+    g_fake.latch[0].d.stride = 512;
+    capture_slice_scaled(0, 0, 14, 0, outbuf);
+    CHECK(log_count("kind=geometry") == 2 && log_count("suppressed=1") == 1, "next change after 1 s carries the suppressed count");
+    g_fake.latch[0].d.stride = 480;
+    fake_now += 10000; capture_slice_scaled(0, 0, 15, 0, outbuf);   /* back to stride 480: settle */
+    fake_now += 10000; capture_slice_scaled(0, 0, 16, 0, outbuf);
+    for (int s = 1; s < 8; s++) capture_slice_scaled(0, s, 16, 0, outbuf);
+
+    /* revalidate: format changes mid-frame -> rest of the frame is the
+     * pattern and the screen settles */
+    capture_slice_scaled(0, 0, 17, 0, outbuf);
+    CHECK(all_px(outbuf, 400, 32, 0, 255, 0), "live frame start");
+    g_fake.reval_fail = "fmt-changed";
+    capture_slice_scaled(0, 1, 17, 0, outbuf);
+    synth_slice_scaled(0, 1, 17, 0, pat);
+    CHECK(!memcmp(outbuf, pat, 400 * 32 * 3), "mid-frame change -> pattern slice");
+    int rc = g_fake.reval_calls;
+    capture_slice_scaled(0, 2, 17, 0, outbuf);
+    CHECK(g_fake.reval_calls == rc, "abandoned frame reads nothing more");
+    capture_guard_counters(&skipped, &mid);
+    CHECK(mid == 1, "mid-frame abort counted (%u)", mid);
+    g_fake.reval_fail = NULL;
+    lc = g_fake.latch_calls[0];
+    fake_now += 100; capture_slice_scaled(0, 0, 18, 0, outbuf);
+    CHECK(g_fake.latch_calls[0] == lc, "settle after a mid-frame abort");
+    fake_now += 200; capture_slice_scaled(0, 0, 19, 0, outbuf);
+    CHECK(all_px(outbuf, 400, 32, 0, 255, 0), "live again after it");
+
+    capture_set_clock(NULL);
+    capture_set_gpu_guard(0);
+    capture_configure(CAPTURE_SOURCE_PATTERN, FBM_AUTO, 0, FBSEL_OWN);
+    capture_init();
+    capture_set_logger(NULL);
+}
+
 void test_fb(int *checks, int *fails) {
     pchecks = checks; pfails = fails;
     test_fbconv();
     test_capture_dispatch();
     test_capture_pass3();
     test_fb_jpeg_chain();
+    test_validate();
+    test_burst_identity();
+    test_round1_guards();
 }

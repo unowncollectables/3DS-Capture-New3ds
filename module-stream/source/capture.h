@@ -92,6 +92,31 @@ void capture_set_options(int cache_flush, int snapshot);
 uint32_t capture_flips_mid(void);
 void capture_shutdown(void);             /* closes any fb session */
 
+/* ---- hardware round 1 hardening (a freeze leaving the HB Launcher) ----
+ * capture_set_clock(ms_fn): a millisecond clock. With a clock set
+ * (the console always sets one):
+ *  - a failed latch starts a BACKOFF for that screen: no register or
+ *    pixel access for 250 ms, doubling per consecutive failure up to
+ *    2 s; those frames are the pattern (counted as fb_skipped);
+ *  - a format/stride change (an app exiting, HOME Menu taking over,
+ *    a 2D/3D switch) starts a 300 ms SETTLE: the new geometry must
+ *    still be there after it before a pixel is read;
+ *  - before every slice after the first, fbsrc_revalidate() re-reads
+ *    the format/stride registers; a change abandons the rest of the
+ *    frame (pattern slices) and starts a settle (fb_mid_aborts).
+ *  - "3DSCAP CAPTURE change ..." lines report every pa/fmt/stride
+ *    change, at most one per screen per second (with a suppressed
+ *    count).
+ * Without a clock (the host tests' default) backoff/settle are off and
+ * behaviour is exactly the pre-round-1 code; revalidation still runs. */
+typedef uint32_t (*capture_clock_fn)(void);
+void capture_set_clock(capture_clock_fn fn);
+void capture_set_gpu_guard(int on);      /* fb_gpu_guard=on, default off */
+void capture_guard_counters(uint32_t *skipped, uint32_t *mid_aborts);
+#define CAPTURE_SETTLE_MS       300u
+#define CAPTURE_BACKOFF_MIN_MS  250u
+#define CAPTURE_BACKOFF_MAX_MS  2000u
+
 /* The synthetic pattern itself (capture_synth.c). */
 void synth_slice(int screen, int slice, uint32_t seq, uint8_t *rgb888_out);
 void synth_slice_scaled(int screen, int slice, uint32_t seq, int half,

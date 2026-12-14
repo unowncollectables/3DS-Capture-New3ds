@@ -51,6 +51,16 @@ struct ScreenState {
     uint32_t last_fmt_reg, last_stride;
     int last_eye_right;
     const char *last_reason;
+    /* round 1 hardening */
+    int holding;                       /* backoff/settle in progress */
+    uint32_t hold_until;
+    uint32_t fail_streak;
+    int have_geom;
+    uint32_t geom_fmt, geom_stride, geom_pa;
+    int change_logged;                 /* at least one change line */
+    uint32_t change_next_ms;           /* rate limit */
+    uint32_t change_suppressed;
+    uint32_t change_lines;
 };
 static struct ScreenState s_scr[2];
 static uint32_t s_fb_frames, s_pattern_frames, s_transitions;
@@ -59,6 +69,29 @@ static int s_opt_flush, s_opt_snapshot;
 static uint8_t *s_snap;                /* fb_snapshot frame, lazily */
 static int s_snap_valid;               /* s_snap holds this frame */
 static int s_snap_full_logged;
+static capture_clock_fn s_clock;
+static int s_gpu_guard;
+static uint32_t s_fb_skipped, s_mid_aborts;
+#define CHANGE_LINES_NOCLOCK 200
+
+void capture_set_clock(capture_clock_fn fn) { s_clock = fn; }
+void capture_set_gpu_guard(int on) { s_gpu_guard = on ? 1 : 0; }
+void capture_guard_counters(uint32_t *skipped, uint32_t *mid_aborts) {
+    *skipped = s_fb_skipped;
+    *mid_aborts = s_mid_aborts;
+}
+
+static void start_hold(int screen, uint32_t ms) {
+    if (!s_clock) return;
+    s_scr[screen].holding = 1;
+    s_scr[screen].hold_until = s_clock() + ms;
+}
+
+static uint32_t backoff_ms(uint32_t streak) {
+    uint32_t ms = CAPTURE_BACKOFF_MIN_MS;
+    for (uint32_t i = 1; i < streak && ms < CAPTURE_BACKOFF_MAX_MS; i++) ms *= 2;
+    return ms > CAPTURE_BACKOFF_MAX_MS ? CAPTURE_BACKOFF_MAX_MS : ms;
+}
 
 static const char *screen_name(int s) { return s ? "bottom" : "top"; }
 
@@ -81,6 +114,7 @@ void capture_configure(int source, int method, int eye_right, int select) {
 int capture_init(void) {
     memset(s_scr, 0, sizeof(s_scr));
     s_fb_frames = s_pattern_frames = s_transitions = 0;
+    s_fb_skipped = s_mid_aborts = 0;
     s_flips_mid = 0;
     s_snap_valid = 0;
     s_snap_full_logged = 0;
@@ -88,6 +122,7 @@ int capture_init(void) {
     s_fb_method = -1;
     s_init_info[0] = 0;
     if (s_source != CAPTURE_SOURCE_FB) return 0;
+    fbsrc_set_gpu_guard(s_gpu_guard);
     s_fb_method = fbsrc_init(s_method, s_select, s_init_info, sizeof(s_init_info));
     s_fb_ready = s_fb_method > 0;
     s_log("3DSCAP CAPTURE init source=fb %s eye=%s cache=%s snapshot=%s",
@@ -113,6 +148,32 @@ int capture_latch_info(int screen, uint32_t *pa, uint32_t *fmt_reg, uint32_t *st
     *fmt_reg = s_scr[screen].latch.fmt_reg;
     *stride = s_scr[screen].latch.d.stride;
     return 0;
+}
+
+/* "3DSCAP CAPTURE change" -- every pa/fmt/stride change, rate-limited
+ * to one line per screen per second with a suppressed count, so the
+ * last thing in capture.log before a freeze says what the screen
+ * registers were doing. */
+static void log_change(int screen, uint32_t pa, uint32_t fmt, uint32_t stride,
+                       const char *kind) {
+    struct ScreenState *st = &s_scr[screen];
+    if (s_clock) {
+        uint32_t now = s_clock();
+        if (st->change_logged && (int32_t)(now - st->change_next_ms) < 0) {
+            st->change_suppressed++;
+            return;
+        }
+        st->change_next_ms = now + 1000;
+    } else if (st->change_lines >= CHANGE_LINES_NOCLOCK) {
+        st->change_suppressed++;
+        return;
+    }
+    st->change_logged = 1;
+    st->change_lines++;
+    s_log("3DSCAP CAPTURE change screen=%s kind=%s pa=0x%08lX fmt=0x%03lX stride=%lu suppressed=%lu",
+          screen_name(screen), kind, (unsigned long)pa, (unsigned long)fmt,
+          (unsigned long)stride, (unsigned long)st->change_suppressed);
+    st->change_suppressed = 0;
 }
 
 static void note_transition(int screen, int live, const char *reason) {
@@ -154,13 +215,47 @@ static void begin_frame(int screen) {
     st->frame_fb = 0;
     if (s_source != CAPTURE_SOURCE_FB) { s_pattern_frames++; return; }
     if (!s_fb_ready) { s_pattern_frames++; return; }
+    if (st->holding && s_clock) {
+        /* Backoff/settle: no register or pixel access at all. */
+        if ((int32_t)(s_clock() - st->hold_until) < 0) {
+            s_fb_skipped++;
+            s_pattern_frames++;
+            return;
+        }
+        st->holding = 0;
+    }
     struct FbLatch l;
     const char *why = fbsrc_latch(screen, screen == 0 && s_eye_right, &l);
     if (why) {
         st->last_reason = why;
+        st->fail_streak++;
+        start_hold(screen, backoff_ms(st->fail_streak));
         note_transition(screen, 0, why);
         s_pattern_frames++;
         return;
+    }
+    st->fail_streak = 0;
+    if (st->have_geom &&
+        (l.fmt_reg != st->geom_fmt || l.d.stride != st->geom_stride)) {
+        /* New owner or mode: let it settle before reading pixels. */
+        st->geom_fmt = l.fmt_reg;
+        st->geom_stride = l.d.stride;
+        st->geom_pa = l.pa;
+        log_change(screen, l.pa, l.fmt_reg, l.d.stride, "geometry");
+        if (s_clock) {
+            start_hold(screen, CAPTURE_SETTLE_MS);
+            s_fb_skipped++;
+            s_pattern_frames++;
+            return;
+        }
+    } else if (st->have_geom && l.pa != st->geom_pa) {
+        st->geom_pa = l.pa;            /* plain flip or new buffer */
+    }
+    if (!st->have_geom) {
+        st->have_geom = 1;
+        st->geom_fmt = l.fmt_reg;
+        st->geom_stride = l.d.stride;
+        st->geom_pa = l.pa;
     }
     if (s_opt_flush) {
         const char *fw = fbsrc_cache_flush(&l);
@@ -254,6 +349,22 @@ void capture_slice_scaled(int screen, int slice, uint32_t seq, int half,
                    (size_t)lines * (size_t)w * 3);
             if (last) s_snap_valid = 0;
             return;
+        }
+        if (slice > 0) {
+            /* Mid-frame: is the latched geometry still what the
+             * screen shows? If not, stop reading this buffer now. */
+            const char *rv = fbsrc_revalidate(screen, &st->latch);
+            if (rv) {
+                st->frame_fb = 0;
+                s_mid_aborts++;
+                log_change(screen, st->latch.pa, st->latch.fmt_reg,
+                           st->latch.d.stride, rv);
+                st->have_geom = 0;     /* re-learn after the settle */
+                start_hold(screen, CAPTURE_SETTLE_MS);
+                note_transition(screen, 0, rv);
+                synth_slice_scaled(screen, slice, seq, half, out);
+                return;
+            }
         }
         if (fbconv_slice(&st->latch.d, w, half, y0, lines, out) == 0) {
             if (last) check_flip(screen);

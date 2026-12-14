@@ -33,10 +33,12 @@
 #define PA_BOT_SEL  0x10400578u
 #define PA_BOT_STR  0x10400590u
 
-#define VRAM_PA_LO  0x18000000u
-#define VRAM_PA_HI  0x18600000u
+#define PA_PDN_GPU_CNT 0x10141200u   /* bit 0: GPU out of reset */
+
+#define VRAM_PA_LO  FBCONV_VRAM_LO
+#define VRAM_PA_HI  FBCONV_VRAM_HI
 #define VRAM_VA     0x1F000000u
-#define FCRAM_PA_LO 0x20000000u
+#define FCRAM_PA_LO FBCONV_FCRAM_LO
 
 static int s_method = -1, s_select = FBSEL_OWN;
 static int s_luma, s_vram, s_gsp;
@@ -44,9 +46,19 @@ static Handle s_gsp_h;
 static uint32_t s_fcram_hi;
 
 static int s_flush_off;                /* flush SVC refused once */
+static int s_gpu_guard;                /* fb_gpu_guard=on */
 
 static uint32_t reg(uint32_t pa) {
     return *(const volatile uint32_t *)(uintptr_t)(pa | 0x80000000u);
+}
+
+void fbsrc_set_gpu_guard(int on) { s_gpu_guard = on ? 1 : 0; }
+
+/* fb_gpu_guard: 1 if GPU registers may be touched. Only consulted on
+ * the register path (bit31/vram); always 1 with the guard off. */
+static int gpu_ok(void) {
+    if (!s_gpu_guard || !s_luma) return 1;
+    return (reg(PA_PDN_GPU_CNT) & 1u) != 0;
 }
 
 const char *fbsrc_method_name(int m) {
@@ -129,19 +141,24 @@ int fbsrc_init(int method, int select, char *info, size_t n) {
     }
     if (chosen != FBM_GSP && s_gsp) { svcCloseHandle(s_gsp_h); s_gsp = 0; }
     s_method = chosen;
-    snprintf(info, n, "requested=%s method=%s luma=%s vram_window=%s gsp=%s select=%s fcram_mb=%lu result=%s",
+    char guard[40] = "gpu_guard=off";
+    if (s_gpu_guard && s_luma)
+        snprintf(guard, sizeof guard, "gpu_guard=on pdn_gpu=0x%08lX",
+                 (unsigned long)reg(PA_PDN_GPU_CNT));
+    snprintf(info, n, "requested=%s method=%s luma=%s vram_window=%s gsp=%s select=%s fcram_mb=%lu result=%s %s",
              fbsrc_method_name(method), fbsrc_method_name(chosen),
              s_luma ? "yes" : "no", s_vram ? "yes" : "no",
              want_gsp ? (s_gsp ? "yes" : "no") : "n/a",
              s_select == FBSEL_BOTTOM ? "bottom" : "own",
-             (unsigned long)((s_fcram_hi - FCRAM_PA_LO) >> 20), why);
+             (unsigned long)((s_fcram_hi - FCRAM_PA_LO) >> 20), why, guard);
     return chosen;
 }
 
 /* Pixel pointer for [pa, pa+bytes), or NULL with *why set. */
 static const uint8_t *pixel_ptr(uint32_t pa, uint32_t bytes, const char **why) {
-    int in_vram = pa >= VRAM_PA_LO && pa + bytes <= VRAM_PA_HI && pa + bytes > pa;
-    int in_fcram = pa >= FCRAM_PA_LO && pa + bytes <= s_fcram_hi && pa + bytes > pa;
+    int region = fbconv_region(pa, bytes, s_fcram_hi);
+    int in_vram = region == FBCONV_REGION_VRAM;
+    int in_fcram = region == FBCONV_REGION_FCRAM;
     if (!in_vram && !in_fcram) { *why = "addr-range"; return NULL; }
     if (pa & 7) { *why = "addr-align"; return NULL; }
     if (s_method == FBM_BIT31)
@@ -212,6 +229,7 @@ static const char *latch_regs(int screen, int want_right, uint32_t *pa,
                               uint32_t *fmt, uint32_t *stride, int *right) {
     struct RegSnap r1, r2;
     int ok = 0;
+    if (!gpu_ok()) return "gpu-off";
     snap_regs(screen, &r1);
     for (int i = 0; i < 3 && !ok; i++) {
         snap_regs(screen, &r2);
@@ -241,7 +259,11 @@ const char *fbsrc_latch(int screen, int want_right, struct FbLatch *out) {
         : latch_regs(screen, want_right, &pa, &fmt, &stride, &right);
     if (why) return why;
     int rows = fbconv_rows(screen, fmt);
-    if ((why = fbconv_check(fmt & 7, stride, rows)) != NULL) return why;
+    /* Everything is checked before the pixel pointer exists: format,
+     * stride, rows, alignment, and that stride*rows lies wholly in
+     * VRAM or FCRAM (a transition can leave zero, all-ones or a
+     * half-written value in these registers). */
+    if ((why = fbconv_validate(screen, pa, fmt, stride, s_fcram_hi)) != NULL) return why;
     const uint8_t *base = pixel_ptr(pa, fbconv_frame_bytes(fmt & 7, stride, rows), &why);
     if (!base) return why;
     out->d.base = base;
@@ -252,6 +274,17 @@ const char *fbsrc_latch(int screen, int want_right, struct FbLatch *out) {
     out->fmt_reg = fmt;
     out->is3d = screen == 0 && (fmt & FB_REG_FMT_3D) != 0;
     out->eye_right = right;
+    return NULL;
+}
+
+const char *fbsrc_revalidate(int screen, const struct FbLatch *l) {
+    if (s_method < 0) return "no-method";
+    if (s_method == FBM_GSP) return NULL;     /* no registers; IPC per slice is not worth it */
+    if (!gpu_ok()) return "gpu-off";
+    struct RegSnap r;
+    snap_regs(screen, &r);
+    if (r.fmt != l->fmt_reg) return "fmt-changed";
+    if (r.stride != l->d.stride) return "stride-changed";
     return NULL;
 }
 

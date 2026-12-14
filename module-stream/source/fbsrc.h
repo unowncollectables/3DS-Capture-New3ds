@@ -60,6 +60,23 @@ const char *fbsrc_latch(int screen, int want_right, struct FbLatch *out);
  * on success, else a reason token. */
 const char *fbsrc_cache_flush(const struct FbLatch *l);
 
+/* Hardware round 1 (a freeze on leaving the Homebrew Launcher):
+ *
+ * fbsrc_set_gpu_guard(1) -- config fb_gpu_guard=on, DEFAULT OFF.
+ *   Before touching any GPU register, read PDN_GPU_CNT (PA 0x10141200,
+ *   the power/reset control block, not the GPU itself) and refuse
+ *   ("gpu-off") while the GPU is held in reset. Touching GPU
+ *   registers while the GPU is in reset can stall the bus, which is a
+ *   hard freeze with no exception screen. Call before fbsrc_init so
+ *   the init line can report the register.
+ *
+ * fbsrc_revalidate -- called before each later slice of a frame: the
+ *   screen's format and stride registers must still match the latch
+ *   (a plain buffer flip, i.e. a new pa, is allowed and only counted
+ *   as a possible tear). NULL if still good, else a reason token. */
+void fbsrc_set_gpu_guard(int on);
+const char *fbsrc_revalidate(int screen, const struct FbLatch *l);
+
 void fbsrc_shutdown(void);
 
 #endif

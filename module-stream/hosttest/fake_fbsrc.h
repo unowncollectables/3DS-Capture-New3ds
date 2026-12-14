@@ -14,6 +14,9 @@ struct FakeFb {
     const char *flush_fail;        /* non-NULL: cache flush fails */
     int flip_after;                /* >0: latch #n onward returns alt_pa */
     uint32_t alt_pa;
+    int reval_calls;
+    const char *reval_fail;        /* non-NULL: fbsrc_revalidate fails */
+    int gpu_guard;
 };
 extern struct FakeFb g_fake;
 #endif
