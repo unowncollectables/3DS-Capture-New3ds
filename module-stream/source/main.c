@@ -219,6 +219,7 @@ static void config_defaults(struct Config *c) {
     c->port = 39733; c->fps_cap = 30; c->jpeg_quality = 75;
     c->screens = 0; c->log_on = 1; c->discovery_on = 1; c->source_sd = 0;
     c->ladder_variant = LADDER_PINNED;
+    c->encoder_reuse = 0; c->tcp_sndbuf_kb = 0;
 }
 
 static void config_load(struct Config *c) {
@@ -322,6 +323,14 @@ static void config_load(struct Config *c) {
             int var;
             if (gov_parse_variant(val, &var)) c->ladder_variant = var;
             else warnf(lineno, "ladder_variant", "bad-value");
+        } else if (!strcasecmp(key, "encoder_reuse")) {
+            if (!strcasecmp(val, "on")) c->encoder_reuse = 1;
+            else if (!strcasecmp(val, "off")) c->encoder_reuse = 0;
+            else warnf(lineno, "encoder_reuse", "bad-value");
+        } else if (!strcasecmp(key, "tcp_sndbuf_kb")) {
+            if (parse_int_strict(val, &v) && (v == 0 || (v >= 16 && v <= 256)))
+                c->tcp_sndbuf_kb = (int)v;
+            else warnf(lineno, "tcp_sndbuf_kb", "bad-value");
         } else {
             warnf(lineno, key, "unknown-key");
         }
@@ -486,13 +495,16 @@ int main(void) {
 
     slogf("3DSCAP BOOT build=stream-1 proto=WCF2 log=%s",
           g.cfg.log_on ? "on" : "off");
-    slogf("3DSCAP CONFIG source=%s port=%d fps_cap=%d quality=%d screens=%s discovery=%s ladder=%s",
+    /* New fields go at the END of this line: tools/parse_capture_log.py
+     * matches the established prefix and ignores what follows. */
+    slogf("3DSCAP CONFIG source=%s port=%d fps_cap=%d quality=%d screens=%s discovery=%s ladder=%s encoder_reuse=%s tcp_sndbuf_kb=%d",
           g.cfg.source_sd ? "sd" : "defaults", g.cfg.port, g.cfg.fps_cap,
           g.cfg.jpeg_quality,
           g.cfg.screens == 0 ? "top" : g.cfg.screens == 1 ? "bottom" : "both",
           g.cfg.discovery_on ? "on" : "off",
           g.cfg.ladder_variant == LADDER_HALFRES_A ? "halfres_a" :
-          g.cfg.ladder_variant == LADDER_HALFRES_B ? "halfres_b" : "pinned");
+          g.cfg.ladder_variant == LADDER_HALFRES_B ? "halfres_b" : "pinned",
+          g.cfg.encoder_reuse ? "on" : "off", g.cfg.tcp_sndbuf_kb);
     for (int i = 0; i < warn_count; i++) slogf("%s", warn_lines[i]);
 
     /* Static arena: requested == allocated by construction. Total is
@@ -585,8 +597,12 @@ int main(void) {
             log_flush();
         }
         if (g.shutdown_req) {
-            send_stream_end();
-            svcSleepThread(300000000ULL);
+            /* The network thread sends STREAM_END to a connected viewer
+             * and closes its sockets; give it up to 750 ms (PM's
+             * TerminateTitle timeout from the launcher is 2 s, and this
+             * loop may have just slept 500 ms). */
+            threadJoin(t_net, 750000000ULL);
+            log_flush();
             break;
         }
     }

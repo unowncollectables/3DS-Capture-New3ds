@@ -88,9 +88,9 @@ static uint32_t ring_pop_packet(uint8_t *out, uint64_t *enq_tick) {
 
 static uint8_t tx_buf[32 + MAX_PAYLOAD];
 
-void send_stream_end(void) {
-    uint8_t hdr[32];
-    memset(hdr, 0, sizeof(hdr));
+/* STREAM_END header (PROTOCOL SS2.4): top-screen dims, payload 0. */
+static void build_stream_end(uint8_t hdr[32]) {
+    memset(hdr, 0, 32);
     memcpy(hdr, "WCF2", 4);
     hdr[4] = 2; hdr[5] = 32; hdr[6] = 0;
     hdr[7] = 0x04;                                /* STREAM_END (SS2.4) */
@@ -101,7 +101,50 @@ void send_stream_end(void) {
     memcpy(hdr + 16, &uw, 2);
     memcpy(hdr + 18, &uh, 2);
     /* payload_len 0, quality 0, crc 0 per SS2.4 */
-    ring_enqueue_packet(hdr, 32, NULL, 0);
+}
+
+/* Send len bytes on a non-blocking socket within deadline_ms.
+ * Returns 0 when everything went out, -1 on error or timeout. */
+static int send_all(int sock, const uint8_t *p, uint32_t len,
+                    uint32_t deadline_ms) {
+    uint32_t sent = 0;
+    uint64_t deadline = now_tick() + (uint64_t)deadline_ms * 268112ULL;
+    while (sent < len) {
+        ssize_t n = send(sock, p + sent, len - sent, 0);
+        if (n > 0) { sent += (uint32_t)n; continue; }
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            if (now_tick() > deadline) return -1;
+            svcSleepThread(1000000ULL);
+            continue;
+        }
+        return -1;
+    }
+    return 0;
+}
+
+/* TCP listener on the configured port, non-blocking. -1 on failure. */
+static int open_listener(void) {
+    int s = socket(AF_INET, SOCK_STREAM, 0);
+    if (s < 0) return -1;
+    int one = 1;
+    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof(a));
+    a.sin_family = AF_INET;
+    a.sin_port = htons((uint16_t)g.cfg.port);
+    a.sin_addr.s_addr = INADDR_ANY;
+    if (bind(s, (struct sockaddr *)&a, sizeof(a)) < 0 || listen(s, 2) < 0) {
+        close(s);
+        return -1;
+    }
+    fcntl(s, F_SETFL, O_NONBLOCK);
+    return s;
+}
+
+/* accept() errors that only mean "nobody is waiting". */
+static int accept_idle_errno(int e) {
+    return e == EAGAIN || e == EWOULDBLOCK || e == EINTR ||
+           e == ECONNABORTED;
 }
 
 /* ---------------- discovery logging callback -------------------- */
@@ -127,29 +170,20 @@ void network_thread(void *arg) {
     g.soc_ready_ms = (int)now_ms();
     slogf("3DSCAP SVC name=soc:U result=GRANTED code=0x00000000");
 
-    int listener = socket(AF_INET, SOCK_STREAM, 0);
+    int listener = open_listener();
     if (listener < 0) {
-        slogf("3DSCAP SELFTEST result=INERT reason=socket");
-        g.inert = 1;
-        socExit();                    /* release soc:U on the early-out */
-        return;
-    }
-    int one = 1;
-    setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-    struct sockaddr_in a;
-    memset(&a, 0, sizeof(a));
-    a.sin_family = AF_INET;
-    a.sin_port = htons((uint16_t)g.cfg.port);
-    a.sin_addr.s_addr = INADDR_ANY;
-    if (bind(listener, (struct sockaddr *)&a, sizeof(a)) < 0 ||
-        listen(listener, 2) < 0) {
         slogf("3DSCAP SELFTEST result=INERT reason=bind-listen");
         g.inert = 1;
-        close(listener);
         socExit();                    /* release soc:U on the early-out */
         return;
     }
-    fcntl(listener, F_SETFL, O_NONBLOCK);
+    /* Listener health: a Wi-Fi drop or sleep can leave the listening
+     * socket permanently failing (every accept() a hard error). The
+     * old loop polled such a socket forever, so the module never took
+     * a viewer again until reboot. After ~1 s of consecutive hard
+     * errors the listener is rebuilt, retried every 5 s. */
+    int accept_hard_errs = 0;
+    uint32_t listener_retry_ms = 0;
 
     int disc_ok = 0;
     int disc_down_logged = 0;
@@ -166,7 +200,22 @@ void network_thread(void *arg) {
 
     int client = -1;
     for (;;) {
-        if (g.shutdown_req) break;
+        if (g.shutdown_req) {
+            /* Clean stop (srv 0x100): tell the viewer in-band before
+             * closing (PROTOCOL SS2.4, DECISIONS D23). The supervisor
+             * used to enqueue STREAM_END and sleep, but this loop broke
+             * out on the same flag first, so it was never sent. Packets
+             * leave the ring whole, so the stream is at a packet
+             * boundary here and the header can go straight out. */
+            if (client >= 0) {
+                uint8_t end_hdr[32];
+                build_stream_end(end_hdr);
+                int ok = send_all(client, end_hdr, 32, 250) == 0;
+                slogf("3DSCAP NET state=CLIENT_GONE reason=shutdown stream_end=%s",
+                      ok ? "sent" : "failed");
+            }
+            break;
+        }
         if (g.cfg.discovery_on) {
             if (probe_is_open()) {
                 probe_poll();   /* bounded drain (PROBE_POLL_MAX_PACKETS) */
@@ -190,13 +239,45 @@ void network_thread(void *arg) {
             }
         }
 
-        if (client < 0) {
+        if (listener < 0) {
+            uint32_t tnow = now_ms();
+            if (tnow - listener_retry_ms >= 5000) {
+                listener_retry_ms = tnow;
+                listener = open_listener();
+                if (listener >= 0)
+                    slogf("3DSCAP NET state=LISTENING port=%d listener=recovered",
+                          g.cfg.port);
+            }
+        }
+
+        if (client < 0 && listener >= 0) {
             struct sockaddr_in ca; socklen_t cl = sizeof(ca);
             int s = accept(listener, (struct sockaddr *)&ca, &cl);
+            if (s < 0 && !accept_idle_errno(errno)) {
+                if (++accept_hard_errs >= 100) {
+                    slogf("3DSCAP NET state=DEGRADED reason=listener-lost errno=%d",
+                          errno);
+                    close(listener);
+                    listener = -1;
+                    listener_retry_ms = now_ms();
+                    accept_hard_errs = 0;
+                }
+            } else if (s < 0) {
+                accept_hard_errs = 0;
+            }
             if (s >= 0) {
+                accept_hard_errs = 0;
                 client = s;
                 int nd = 1;
                 setsockopt(client, IPPROTO_TCP, TCP_NODELAY, &nd, sizeof(nd));
+                if (g.cfg.tcp_sndbuf_kb > 0) {
+                    /* Opt-in (default off): a larger send buffer lets
+                     * send() take more of a frame per call. Comes out
+                     * of the soc:U context, so keep it modest. */
+                    int sb = g.cfg.tcp_sndbuf_kb * 1024;
+                    if (setsockopt(client, SOL_SOCKET, SO_SNDBUF, &sb, sizeof(sb)) < 0)
+                        slogf("3DSCAP NET state=DEGRADED reason=sndbuf-refused errno=%d", errno);
+                }
                 fcntl(client, F_SETFL, O_NONBLOCK);
                 ring_clear();                     /* no stale frames from a previous viewer */
                 gov_on_connect();                 /* SS5.5 */
@@ -204,11 +285,13 @@ void network_thread(void *arg) {
                 slogf("3DSCAP NET state=CLIENT_CONNECTED client=%s",
                       inet_ntoa(ca.sin_addr));
             }
-        } else {
+        } else if (client >= 0) {
             /* SS1.2: a second connection is accepted + closed. */
-            struct sockaddr_in ca; socklen_t cl = sizeof(ca);
-            int extra = accept(listener, (struct sockaddr *)&ca, &cl);
-            if (extra >= 0) close(extra);
+            if (listener >= 0) {
+                struct sockaddr_in ca; socklen_t cl = sizeof(ca);
+                int extra = accept(listener, (struct sockaddr *)&ca, &cl);
+                if (extra >= 0) close(extra);
+            }
 
             /* SS1.3: discard anything the viewer sends. */
             uint8_t sink[256];
@@ -237,19 +320,7 @@ void network_thread(void *arg) {
             uint32_t len = ring_pop_packet(tx_buf, &enq_tick);
             if (len) {
                 /* Send with a 250 ms deadline (SS1.4/SS5.4). */
-                uint32_t sent = 0;
-                uint64_t deadline = now_tick() + 250ULL * 268112ULL;
-                int failed = 0;
-                while (sent < len) {
-                    ssize_t n = send(client, tx_buf + sent, len - sent, 0);
-                    if (n > 0) { sent += (uint32_t)n; continue; }
-                    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-                        if (now_tick() > deadline) { failed = 1; break; }
-                        svcSleepThread(1000000ULL);
-                        continue;
-                    }
-                    failed = 1; break;
-                }
+                int failed = send_all(client, tx_buf, len, 250) != 0;
                 if (!failed) {
                     /* Real send-queue metric for the governor: time
                      * this packet spent from ring enqueue to fully
@@ -273,7 +344,7 @@ void network_thread(void *arg) {
         if (client < 0) svcSleepThread(10000000ULL);  /* 10 ms accept poll */
     }
     if (client >= 0) close(client);
-    close(listener);
+    if (listener >= 0) close(listener);
     (void)disc_ok;
     probe_close();   /* safe even if the responder is not initialised */
     socExit();

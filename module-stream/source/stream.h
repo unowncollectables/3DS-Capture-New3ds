@@ -31,6 +31,13 @@ struct Config {
     int log_on;          /* default on */
     int discovery_on;    /* default on */
     int ladder_variant;  /* enum LadderVariant; default pinned (S5) */
+    /* Performance toggles (review pass). Both default OFF so the
+     * default build behaves exactly as before; turn on in config.txt
+     * only for a hardware A/B run. */
+    int encoder_reuse;   /* encoder_reuse=on: keep one libjpeg object per
+                          * screen instead of create/destroy per frame */
+    int tcp_sndbuf_kb;   /* tcp_sndbuf_kb=N (16..256): SO_SNDBUF on the
+                          * viewer socket; 0 = leave the soc default */
     int source_sd;       /* 1 if config.txt was read */
 };
 
@@ -129,6 +136,5 @@ void network_thread(void *arg);
 int  ring_enqueue_packet(const uint8_t *hdr, uint32_t hdr_len,
                          const uint8_t *payload, uint32_t payload_len);
 void ring_clear(void);
-void send_stream_end(void);
 
 #endif

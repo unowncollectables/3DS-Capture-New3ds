@@ -96,6 +96,11 @@ void encode_thread(void *arg) {
     (void)arg;
     int last_sent_quality[2] = {-1, -1};
     int last_sent_half[2] = {-1, -1};
+    /* encoder_reuse=on: one cached libjpeg object per screen, re-armed
+     * with jslice_reset() (byte-identical output, hosttest-proven);
+     * re-opened when the frame size changes (full <-> half res). */
+    JsliceEnc *cached[2] = {NULL, NULL};
+    int cached_w[2] = {0, 0}, cached_h[2] = {0, 0};
     for (;;) {
         LightEvent_Wait(&g.job_event);
         /* Take the job, mark busy and clear the wakeup in ONE critical
@@ -123,8 +128,24 @@ void encode_thread(void *arg) {
         uint64_t frame_t0 = now_tick();
         uint64_t deadline_ticks = (uint64_t)job.top_interval_ms * 2 * 268112ULL;
 
-        JsliceEnc *enc = jslice_open(w, h, job.quality,
-                                     g.staging, STAGING_BYTES);
+        const int reuse = g.cfg.encoder_reuse;
+        JsliceEnc *enc = NULL;
+        if (reuse) {
+            JsliceEnc **c = &cached[screen];
+            if (*c && (cached_w[screen] != w || cached_h[screen] != h ||
+                       jslice_reset(*c, job.quality, g.staging,
+                                    STAGING_BYTES) != JSLICE_OK)) {
+                jslice_close(*c);
+                *c = NULL;
+            }
+            if (!*c) {
+                *c = jslice_open(w, h, job.quality, g.staging, STAGING_BYTES);
+                cached_w[screen] = w; cached_h[screen] = h;
+            }
+            enc = *c;
+        } else {
+            enc = jslice_open(w, h, job.quality, g.staging, STAGING_BYTES);
+        }
         int aborted = 0;
         if (!enc) aborted = 1;
         size_t out_len = 0;
@@ -145,7 +166,7 @@ void encode_thread(void *arg) {
             if (jslice_finish(enc, &out_len) != JSLICE_OK) aborted = 1;
             account_busy(t0);
         }
-        if (enc) jslice_close(enc);
+        if (enc && !reuse) jslice_close(enc);
 
         /* enc_ms telemetry (was hard-coded 0 in the Shift 1 STATS
          * line): whole-frame capture+encode wall time per frame. */
