@@ -283,6 +283,11 @@ def run_selftest():
               and "frame 2" in st.last_frame_fail
               and "34 of 35" in st.last_frame_fail)
         send_bytes(b"SAM/31 W2CHUNK frame=99 idx=0 off=0\n" + b"\x00" * 16)
+        # UDP delivery to the receiver thread is asynchronous: wait for
+        # the datagram to be counted instead of racing it
+        _t_end = time.monotonic() + 3.0
+        while st.chunks_seen < 70 and time.monotonic() < _t_end:
+            time.sleep(0.02)
         check("orphan chunk (no live header) counted, not silent",
               st.chunks_orphan == 1 and st.chunks_seen == 70)
         check("receive buffer raised past the OS default",
