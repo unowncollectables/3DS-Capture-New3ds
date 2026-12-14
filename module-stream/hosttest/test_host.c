@@ -33,6 +33,7 @@ void ref_capture_slice_scaled(int screen, int slice, uint32_t seq, int half,
                               uint8_t *out);
 
 static int fails = 0, checks = 0;
+void test_fb(int *checks, int *fails);   /* test_fb.c */
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { fails++; \
     printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); \
     printf("\n"); } } while (0)
@@ -247,6 +248,7 @@ int main(int argc, char **argv) {
     test_probe();
     test_jpeg();
     test_governor();
+    test_fb(&checks, &fails);
     if (bench) { bench_synth(); bench_jpeg(); }
     printf("%s: %d checks, %d failed\n", fails ? "HOSTTEST FAIL" : "HOSTTEST PASS", checks, fails);
     return fails ? 1 : 0;

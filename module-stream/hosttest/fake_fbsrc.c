@@ -1,0 +1,33 @@
+/* fake_fbsrc.c -- host stand-in for fbsrc_3ds.c (see fake_fbsrc.h). */
+#include <stdio.h>
+#include "fake_fbsrc.h"
+
+struct FakeFb g_fake;
+
+const char *fbsrc_method_name(int m) {
+    switch (m) {
+    case FBM_AUTO: return "auto";
+    case FBM_BIT31: return "bit31";
+    case FBM_VRAM: return "vram";
+    case FBM_GSP: return "gsp";
+    default: return "none";
+    }
+}
+
+int fbsrc_init(int method, int select, char *info, size_t n) {
+    g_fake.init_calls++;
+    snprintf(info, n, "requested=%s method=%s fake=yes select=%d",
+             fbsrc_method_name(method), fbsrc_method_name(g_fake.init_ret), select);
+    return g_fake.init_ret;
+}
+
+const char *fbsrc_latch(int screen, int want_right, struct FbLatch *out) {
+    g_fake.latch_calls[screen]++;
+    g_fake.last_want_right[screen] = want_right;
+    if (g_fake.fail[screen]) return g_fake.fail[screen];
+    *out = g_fake.latch[screen];
+    if (screen == 0 && want_right && g_fake.has_right) *out = g_fake.right;
+    return NULL;
+}
+
+void fbsrc_shutdown(void) {}

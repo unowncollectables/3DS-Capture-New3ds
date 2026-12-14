@@ -1,4 +1,7 @@
-/* capture_synth.c -- SYNTHETIC capture implementation (the stub).
+/* capture_synth.c -- SYNTHETIC capture source (the test pattern).
+ *
+ * capture.c dispatches here for capture_source=pattern (the default)
+ * and for any frame the real-framebuffer source cannot provide.
  *
  * Generates, in-module, the test patterns of the spike trees:
  *  - top:    spike/source/main.c + spike2-bottom draw_top() --
@@ -29,7 +32,6 @@
 int capture_width(int screen)  { return screen == CAPTURE_SCREEN_BOTTOM ? 320 : 400; }
 int capture_height(int screen) { (void)screen; return 240; }
 int capture_slice_lines(int slice) { return slice == 7 ? 16 : 32; }
-int capture_init(void) { return 0; }
 
 int capture_frame_width(int screen, int half) {
     return half ? capture_width(screen) / 2 : capture_width(screen);
@@ -133,7 +135,7 @@ static void render_row(int screen, int y, const void *gm, uint8_t *row) {
         top_row(row, y, (const struct top_geom *)gm);
 }
 
-void capture_slice(int screen, int slice, uint32_t seq, uint8_t *out) {
+void synth_slice(int screen, int slice, uint32_t seq, uint8_t *out) {
     struct top_geom tg = top_geom_for(seq);
     struct bot_geom bg = bot_geom_for(seq);
     const void *gm = screen == CAPTURE_SCREEN_BOTTOM ? (const void *)&bg
@@ -153,9 +155,9 @@ void capture_slice(int screen, int slice, uint32_t seq, uint8_t *out) {
  * to rendering the full-res frame and downsampling it separately.
  * The two source rows are rendered into a 2.4 KB stack scratch (the
  * encode thread's stack is 16 KB), so the static arena is unchanged. */
-void capture_slice_scaled(int screen, int slice, uint32_t seq, int half,
-                          uint8_t *out) {
-    if (!half) { capture_slice(screen, slice, seq, out); return; }
+void synth_slice_scaled(int screen, int slice, uint32_t seq, int half,
+                        uint8_t *out) {
+    if (!half) { synth_slice(screen, slice, seq, out); return; }
     struct top_geom tg = top_geom_for(seq);
     struct bot_geom bg = bot_geom_for(seq);
     const void *gm = screen == CAPTURE_SCREEN_BOTTOM ? (const void *)&bg
@@ -177,13 +179,4 @@ void capture_slice_scaled(int screen, int slice, uint32_t seq, int half,
                                             b[c] + b[c + 3]) / 4);
         }
     }
-}
-
-uint64_t capture_checksum(int screen) {
-    static uint8_t buf[400 * 32 * 3];
-    capture_slice(screen, 0, 0, buf);
-    size_t n = (size_t)capture_width(screen) * 32 * 3;
-    uint64_t h = 1469598103934665603ULL;
-    for (size_t i = 0; i < n; i++) { h ^= buf[i]; h *= 1099511628211ULL; }
-    return h;
 }

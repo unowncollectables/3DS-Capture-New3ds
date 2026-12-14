@@ -1,0 +1,221 @@
+/* fbsrc_3ds.c -- console framebuffer discovery and access (fbsrc.h).
+ *
+ * Everything here is READ ONLY: register and pixel memory is only
+ * ever read through const volatile / const pointers. Opened only when
+ * config capture_source=fb (the default build streams the pattern
+ * and never calls this file).
+ *
+ * Facts used (all public): the GPU PDC framebuffer registers at PA
+ * 0x10400468.. (top) / 0x10400568.. (bottom) -- the same registers
+ * Luma3DS's Rosalina screenshot code reads; Luma's kernel extension
+ * mapping physical memory at VA = PA | 0x80000000 in every process
+ * (the "bit-31 window" NTR 3.6.1 also copies framebuffers through);
+ * gsp::Gpu command 0x0018 ImportDisplayCaptureInfo (as in libctru's
+ * GSPGPU_ImportDisplayCaptureInfo), which returns the displayed left
+ * and right framebuffer VAs, format and stride per screen. This is an
+ * independent implementation; no code was copied.
+ */
+#include <3ds.h>
+#include <stdio.h>
+#include <string.h>
+#include "fbsrc.h"
+
+#define PA_TOP_A0   0x10400468u
+#define PA_TOP_A1   0x1040046Cu
+#define PA_TOP_FMT  0x10400470u
+#define PA_TOP_SEL  0x10400478u
+#define PA_TOP_STR  0x10400490u
+#define PA_TOPR_A0  0x10400494u
+#define PA_TOPR_A1  0x10400498u
+#define PA_BOT_A0   0x10400568u
+#define PA_BOT_A1   0x1040056Cu
+#define PA_BOT_FMT  0x10400570u
+#define PA_BOT_SEL  0x10400578u
+#define PA_BOT_STR  0x10400590u
+
+#define VRAM_PA_LO  0x18000000u
+#define VRAM_PA_HI  0x18600000u
+#define VRAM_VA     0x1F000000u
+#define FCRAM_PA_LO 0x20000000u
+
+static int s_method = -1, s_select = FBSEL_OWN;
+static int s_luma, s_vram, s_gsp;
+static Handle s_gsp_h;
+static uint32_t s_fcram_hi;
+
+static uint32_t reg(uint32_t pa) {
+    return *(const volatile uint32_t *)(uintptr_t)(pa | 0x80000000u);
+}
+
+const char *fbsrc_method_name(int m) {
+    switch (m) {
+    case FBM_AUTO: return "auto";
+    case FBM_BIT31: return "bit31";
+    case FBM_VRAM: return "vram";
+    case FBM_GSP: return "gsp";
+    default: return "none";
+    }
+}
+
+/* Luma3DS answers svcGetSystemInfo(0x10000, 0) with its version; the
+ * stock kernel returns an error for the unknown type (no fault). */
+static int detect_luma(void) {
+    s64 v = 0;
+    Result r = svcGetSystemInfo(&v, 0x10000, 0);
+    return R_SUCCEEDED(r) && v != 0;
+}
+
+/* The -ext CXI maps VRAM read-only at 0x1F000000; QueryMemory on our
+ * own VA is the sound way to know whether that mapping exists. */
+static int detect_vram_window(void) {
+    MemInfo mi; PageInfo pi;
+    if (R_FAILED(svcQueryMemory(&mi, &pi, VRAM_VA))) return 0;
+    if (mi.state == MEMSTATE_FREE || !(mi.perm & MEMPERM_READ)) return 0;
+    return mi.base_addr <= VRAM_VA &&
+           mi.base_addr + mi.size >= VRAM_VA + (VRAM_PA_HI - VRAM_PA_LO);
+}
+
+static int open_gsp(void) {
+    bool reg_ok = false;
+    if (R_FAILED(srvIsServiceRegistered(&reg_ok, "gsp::Gpu")) || !reg_ok) return 0;
+    return R_SUCCEEDED(srvGetServiceHandle(&s_gsp_h, "gsp::Gpu"));
+}
+
+int fbsrc_init(int method, int select, char *info, size_t n) {
+    s_select = select == FBSEL_BOTTOM ? FBSEL_BOTTOM : FBSEL_OWN;
+    s_luma = detect_luma();
+    s_vram = detect_vram_window();
+    s_fcram_hi = FCRAM_PA_LO + (uint32_t)osGetMemRegionSize(MEMREGION_ALL);
+    int want_gsp = method == FBM_GSP || (method == FBM_AUTO && !s_luma);
+    s_gsp = want_gsp ? open_gsp() : 0;
+
+    int chosen = -1;
+    const char *why = "ok";
+    switch (method) {
+    case FBM_BIT31:
+        if (s_luma) chosen = FBM_BIT31; else why = "no-luma";
+        break;
+    case FBM_VRAM:
+        if (!s_luma) why = "no-luma";
+        else if (!s_vram) why = "no-vram-window";
+        else chosen = FBM_VRAM;
+        break;
+    case FBM_GSP:
+        if (!s_gsp) why = "no-gsp-grant";
+        else if (!s_vram && !s_luma) why = "no-pixel-path";
+        else chosen = FBM_GSP;
+        break;
+    default:
+        if (s_luma) chosen = FBM_BIT31;
+        else if (s_gsp && s_vram) chosen = FBM_GSP;
+        else why = "no-path";
+        break;
+    }
+    if (chosen != FBM_GSP && s_gsp) { svcCloseHandle(s_gsp_h); s_gsp = 0; }
+    s_method = chosen;
+    snprintf(info, n, "requested=%s method=%s luma=%s vram_window=%s gsp=%s select=%s fcram_mb=%lu result=%s",
+             fbsrc_method_name(method), fbsrc_method_name(chosen),
+             s_luma ? "yes" : "no", s_vram ? "yes" : "no",
+             want_gsp ? (s_gsp ? "yes" : "no") : "n/a",
+             s_select == FBSEL_BOTTOM ? "bottom" : "own",
+             (unsigned long)((s_fcram_hi - FCRAM_PA_LO) >> 20), why);
+    return chosen;
+}
+
+/* Pixel pointer for [pa, pa+bytes), or NULL with *why set. */
+static const uint8_t *pixel_ptr(uint32_t pa, uint32_t bytes, const char **why) {
+    int in_vram = pa >= VRAM_PA_LO && pa + bytes <= VRAM_PA_HI && pa + bytes > pa;
+    int in_fcram = pa >= FCRAM_PA_LO && pa + bytes <= s_fcram_hi && pa + bytes > pa;
+    if (!in_vram && !in_fcram) { *why = "addr-range"; return NULL; }
+    if (pa & 7) { *why = "addr-align"; return NULL; }
+    if (s_method == FBM_BIT31)
+        return (const uint8_t *)(uintptr_t)(pa | 0x80000000u);
+    if (in_vram && s_vram)
+        return (const uint8_t *)(uintptr_t)(VRAM_VA + (pa - VRAM_PA_LO));
+    if (s_method == FBM_GSP && s_luma)
+        return (const uint8_t *)(uintptr_t)(pa | 0x80000000u);
+    *why = in_vram ? "no-pixel-path" : "pa-not-vram";
+    return NULL;
+}
+
+/* GSP returns VAs in the presenting process: the VRAM window is the
+ * same everywhere; the linear heaps translate by fixed offsets. */
+static uint32_t gsp_va_to_pa(uint32_t va) {
+    if (va >= 0x1F000000u && va < 0x1F600000u) return va - 0x1F000000u + VRAM_PA_LO;
+    if (va >= 0x30000000u && va < 0x40000000u) return va - 0x10000000u;
+    if (va >= 0x14000000u && va < 0x1C000000u) return va - 0x14000000u + FCRAM_PA_LO;
+    return 0;
+}
+
+static const char *latch_gsp(int screen, int want_right, uint32_t *pa,
+                             uint32_t *fmt, uint32_t *stride, int *right) {
+    uint32_t *cmd = getThreadCommandBuffer();
+    cmd[0] = IPC_MakeHeader(0x18, 0, 0);
+    if (R_FAILED(svcSendSyncRequest(s_gsp_h))) return "gsp-ipc";
+    if (R_FAILED((Result)cmd[1])) return "gsp-result";
+    const uint32_t *e = &cmd[2 + 4 * screen];   /* left, right, fmt, stride */
+    *fmt = e[2];
+    *stride = e[3];
+    uint32_t left = gsp_va_to_pa(e[0]);
+    uint32_t rpa = gsp_va_to_pa(e[1]);
+    *right = 0;
+    if (screen == 0 && want_right && (*fmt & FB_REG_FMT_3D) && rpa && rpa != left) {
+        *pa = rpa; *right = 1;
+    } else {
+        *pa = left;
+    }
+    return *pa ? NULL : "gsp-va";
+}
+
+static const char *latch_regs(int screen, int want_right, uint32_t *pa,
+                              uint32_t *fmt, uint32_t *stride, int *right) {
+    uint32_t sel = s_select == FBSEL_BOTTOM ? reg(PA_BOT_SEL)
+                 : reg(screen ? PA_BOT_SEL : PA_TOP_SEL);
+    int b = sel & 1;
+    *right = 0;
+    if (screen) {
+        *fmt = reg(PA_BOT_FMT);
+        *stride = reg(PA_BOT_STR);
+        *pa = reg(b ? PA_BOT_A1 : PA_BOT_A0);
+    } else {
+        *fmt = reg(PA_TOP_FMT);
+        *stride = reg(PA_TOP_STR);
+        uint32_t left = reg(b ? PA_TOP_A1 : PA_TOP_A0);
+        uint32_t rpa = reg(b ? PA_TOPR_A1 : PA_TOPR_A0);
+        if (want_right && (*fmt & FB_REG_FMT_3D) && rpa && rpa != left) {
+            *pa = rpa; *right = 1;
+        } else {
+            *pa = left;
+        }
+    }
+    return *pa ? NULL : "addr-zero";
+}
+
+const char *fbsrc_latch(int screen, int want_right, struct FbLatch *out) {
+    if (s_method < 0) return "no-method";
+    if (screen != 0 && screen != 1) return "bad-screen";
+    uint32_t pa = 0, fmt = 0, stride = 0;
+    int right = 0;
+    const char *why = s_method == FBM_GSP
+        ? latch_gsp(screen, want_right, &pa, &fmt, &stride, &right)
+        : latch_regs(screen, want_right, &pa, &fmt, &stride, &right);
+    if (why) return why;
+    int rows = fbconv_rows(screen, fmt);
+    if ((why = fbconv_check(fmt & 7, stride, rows)) != NULL) return why;
+    const uint8_t *base = pixel_ptr(pa, fbconv_frame_bytes(fmt & 7, stride, rows), &why);
+    if (!base) return why;
+    out->d.base = base;
+    out->d.fmt = fmt & 7;
+    out->d.stride = stride;
+    out->d.rows = rows;
+    out->pa = pa;
+    out->fmt_reg = fmt;
+    out->is3d = screen == 0 && (fmt & FB_REG_FMT_3D) != 0;
+    out->eye_right = right;
+    return NULL;
+}
+
+void fbsrc_shutdown(void) {
+    if (s_gsp) { svcCloseHandle(s_gsp_h); s_gsp = 0; }
+    s_method = -1;
+}

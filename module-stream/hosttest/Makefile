@@ -6,7 +6,9 @@
 CC      ?= cc
 CFLAGS  ?= -O2 -g
 CFLAGS  += -Wall -Wextra -std=gnu11 -I../source -I.
-SRC      = test_host.c ref_wrap.c ../source/capture_synth.c ../source/wire.c \
+SRC      = test_host.c test_fb.c fake_fbsrc.c ref_wrap.c \
+           ../source/capture.c ../source/capture_synth.c ../source/fbconv.c \
+           ../source/wire.c \
            ../source/crc32.c ../source/probe.c ../source/governor.c \
            ../source/jpeg_slice_encoder.c
 
@@ -15,7 +17,7 @@ test: test_host
 	./test_host
 bench: test_host
 	./test_host --bench
-test_host: $(SRC) $(wildcard ../source/*.h)
+test_host: $(SRC) $(wildcard ../source/*.h) $(wildcard *.h)
 	$(CC) $(CFLAGS) -o $@ $(SRC) -ljpeg
 clean:
 	rm -f test_host

@@ -56,10 +56,29 @@ int capture_frame_height(int screen, int half);  /* 240 or 120 */
 int capture_slice_count(int half);               /* 8 or 4 */
 int capture_slice_lines_h(int slice, int half);  /* per-slice lines */
 
-/* Initialise the capture layer. 0 = OK. Any failure is reported to
- * the supervisor, which parks the module inert (ARCHITECTURE SS7);
- * the synthetic implementation cannot fail. */
+/* ---- source selection (review pass 2) ----
+ * capture_source=pattern (default) | fb. Call capture_configure()
+ * before capture_init(). method is an FbMethod (fbsrc.h), select an
+ * FbSelect. capture_init() always returns 0: an fb source that is
+ * unavailable falls back to the pattern (and says so in the log). */
+#define CAPTURE_SOURCE_PATTERN 0
+#define CAPTURE_SOURCE_FB      1
+typedef void (*capture_log_fn)(const char *fmt, ...);
+void capture_set_logger(capture_log_fn fn);
+void capture_configure(int source, int method, int eye_right, int select);
 int capture_init(void);
+int capture_source_configured(void);
+int capture_fb_ready(void);              /* fb source has a method */
+const char *capture_fb_method(void);     /* "bit31"/"vram"/"gsp"/"none" */
+void capture_counters(uint32_t *fb_frames, uint32_t *pattern_frames);
+/* Geometry of the screen's current fb frame; -1 if it is a pattern frame. */
+int capture_latch_info(int screen, uint32_t *pa, uint32_t *fmt_reg, uint32_t *stride);
+void capture_shutdown(void);             /* closes any fb session */
+
+/* The synthetic pattern itself (capture_synth.c). */
+void synth_slice(int screen, int slice, uint32_t seq, uint8_t *rgb888_out);
+void synth_slice_scaled(int screen, int slice, uint32_t seq, int half,
+                        uint8_t *rgb888_out);
 
 /* Fill rgb888_out with slice `slice` of the frame identified by
  * `seq` for `screen`. Buffer must hold width*32*3 bytes. */
