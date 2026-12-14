@@ -242,8 +242,9 @@ static void config_defaults(struct Config *c) {
     c->fb_gpu_guard = 0; c->encode_prio_low = 0; c->jpeg_fast = 0;
     c->fb_burst = 0; c->cpu_budget_pct = 25;
     c->heartbeat = 1; c->poll_relax = 0; c->worker_core = -2;
-    c->bottom_floor_fps = 0;
+    c->bottom_floor_fps = 5;   /* was 0 (2 in the examples): the bottom view stalled in Witness */
     c->legacy_appinit = 0; c->heap_greedy = 0;
+    c->soc_buffer_kb = 256; c->send_timeout_ms = 250; c->transition_quiet_ms = 0;
 }
 
 static void config_load(struct Config *c) {
@@ -425,6 +426,18 @@ static void config_load(struct Config *c) {
             if (parse_int_strict(val, &v) && v >= 0 && v <= 10)
                 c->bottom_floor_fps = (int)v;
             else warnf(lineno, "bottom_floor_fps", "bad-value");
+        } else if (!strcasecmp(key, "soc_buffer_kb")) {
+            if (parse_int_strict(val, &v) && v >= 64 && v <= 256 && (v % 4) == 0)
+                c->soc_buffer_kb = (int)v;
+            else warnf(lineno, "soc_buffer_kb", "bad-value");
+        } else if (!strcasecmp(key, "send_timeout_ms")) {
+            if (parse_int_strict(val, &v) && v >= 100 && v <= 3000)
+                c->send_timeout_ms = (int)v;
+            else warnf(lineno, "send_timeout_ms", "bad-value");
+        } else if (!strcasecmp(key, "transition_quiet_ms")) {
+            if (parse_int_strict(val, &v) && v >= 0 && v <= 5000)
+                c->transition_quiet_ms = (int)v;
+            else warnf(lineno, "transition_quiet_ms", "bad-value");
         } else if (!strcasecmp(key, "legacy_appinit")) {
             if (!strcasecmp(val, "off")) c->legacy_appinit = 0;
             else if (!strcasecmp(val, "on")) c->legacy_appinit = 1;
@@ -692,6 +705,8 @@ int main(void) {
 
     /* Start-up the sysmodule way (sysinit.c): no APT, no HID, a fixed
      * heap instead of every free byte of the shared BASE budget. */
+    slogf("3DSCAP CONFIG3 soc_buffer_kb=%d send_timeout_ms=%d transition_quiet_ms=%d",
+          g.cfg.soc_buffer_kb, g.cfg.send_timeout_ms, g.cfg.transition_quiet_ms);
     slogf("3DSCAP SYSINIT appinit=srv,fs,sdmc apt=off hid=off heap=%lu linear=%lu commit_free_at_start=%lu commit_free_now=%lu reslimit=%s legacy_appinit=%s heap_greedy=%s",
           (unsigned long)g_sysinit.heap_size, (unsigned long)g_sysinit.linear_size,
           (unsigned long)g_sysinit.commit_free_at_start,
@@ -738,6 +753,7 @@ int main(void) {
     capture_set_logger(slogf);
     capture_set_clock(now_ms);           /* enables backoff + settle */
     capture_set_gpu_guard(g.cfg.fb_gpu_guard);
+    capture_set_quiet_ms((uint32_t)g.cfg.transition_quiet_ms);
     fbconv_set_burst(g.cfg.fb_burst);
     capture_set_options(g.cfg.fb_cache, g.cfg.fb_snapshot);
     capture_configure(g.cfg.capture_source, g.cfg.fb_method,
@@ -938,7 +954,7 @@ int main(void) {
             uint32_t fbf = 0, patf = 0, skipped = 0, mid = 0;
             capture_counters(&fbf, &patf);
             capture_guard_counters(&skipped, &mid);
-            slogf("3DSCAP STATS window_s=5 busy_ms=%llu util_pct=%llu enc_ms_avg=%lu frames_ok=%lu frames_dropped=%lu rung=%d/%d/%s log_dropped=%lu log_lost_bytes=%lu log_write_failed=%d peak1s_pct=%lu fb_frames=%lu pattern_frames=%lu paused=%d fb_flips_mid=%lu fb_skipped=%lu fb_mid_aborts=%lu rung_label=%s heap_used=%lu",
+            slogf("3DSCAP STATS window_s=5 busy_ms=%llu util_pct=%llu enc_ms_avg=%lu frames_ok=%lu frames_dropped=%lu rung=%d/%d/%s log_dropped=%lu log_lost_bytes=%lu log_write_failed=%d peak1s_pct=%lu fb_frames=%lu pattern_frames=%lu paused=%d fb_flips_mid=%lu fb_skipped=%lu fb_mid_aborts=%lu rung_label=%s heap_used=%lu top_ok=%lu bot_ok=%lu commit_free=%lu",
                   (unsigned long long)(busy / TICKS_PER_MS),
                   (unsigned long long)((busy / TICKS_PER_MS) * 100 / 5000),
                   (unsigned long)enc_ms_avg,
@@ -953,7 +969,9 @@ int main(void) {
                   (unsigned long)capture_flips_mid(),
                   (unsigned long)skipped, (unsigned long)mid,
                   gov_label(g.gov.rung),
-                  (unsigned long)sysinit_heap_used());
+                  (unsigned long)sysinit_heap_used(),
+                  (unsigned long)g.frames_screen[0], (unsigned long)g.frames_screen[1],
+                  (unsigned long)sysinit_commit_free());
             log_flush();
         }
         if (g.shutdown_req) {

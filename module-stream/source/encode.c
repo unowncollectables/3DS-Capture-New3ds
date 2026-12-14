@@ -237,6 +237,7 @@ void encode_thread(void *arg) {
             last_sent_half[screen] = half;
             LightLock_Lock(&g.stats_lock);
             g.frames_ok++;
+            g.frames_screen[screen & 1]++;
             LightLock_Unlock(&g.stats_lock);
         } else {
             LightLock_Lock(&g.stats_lock);
