@@ -60,13 +60,22 @@ $(BUILD):
 
 clean:
 	@echo clean ...
-	@rm -fr $(BUILD) $(TARGET).elf $(TARGET).cxi
+	@rm -fr $(BUILD) $(TARGET).elf $(TARGET).cxi $(TARGET)-ext.cxi
 
 #---------------------------------------------------------------------------------
 else
 
+# Two CXIs from the same ELF: the default exheader (stream.rsf) and the
+# opt-in -ext exheader (stream-ext.rsf: extra grants for fb_method=vram/
+# gsp, sleep_pause, encode_core -- see its header).
+all_cxi	:	$(OUTPUT).cxi $(OUTPUT)-ext.cxi
+
 # The RSF is a real input: editing it (e.g. TitleInfo Version, which sets
 # the program-ID low byte) must relink the CXI.
+$(OUTPUT)-ext.cxi	:	$(OUTPUT).elf $(TOPDIR)/stream-ext.rsf
+	@makerom -f ncch -rsf $(TOPDIR)/stream-ext.rsf -o $@ -elf $<
+	@echo "built ... $(notdir $@)"
+
 $(OUTPUT).cxi	:	$(OUTPUT).elf $(TOPDIR)/stream.rsf
 	@makerom -f ncch -rsf $(TOPDIR)/stream.rsf -o $@ -elf $<
 	@echo "built ... $(notdir $@)"

@@ -15,6 +15,7 @@
  * exit/abort paths; main() ends in the park/supervise loop.
  */
 #include "stream.h"
+#include "fbsrc.h"
 #include "capture.h"
 
 #include <stdarg.h>
@@ -220,6 +221,9 @@ static void config_defaults(struct Config *c) {
     c->screens = 0; c->log_on = 1; c->discovery_on = 1; c->source_sd = 0;
     c->ladder_variant = LADDER_PINNED;
     c->encoder_reuse = 0; c->tcp_sndbuf_kb = 0;
+    c->capture_source = CAPTURE_SOURCE_PATTERN; c->fb_method = FBM_AUTO;
+    c->capture_eye = 0; c->fb_select = FBSEL_OWN;
+    c->sleep_pause = 0; c->encode_core = -2;
 }
 
 static void config_load(struct Config *c) {
@@ -331,6 +335,32 @@ static void config_load(struct Config *c) {
             if (parse_int_strict(val, &v) && (v == 0 || (v >= 16 && v <= 256)))
                 c->tcp_sndbuf_kb = (int)v;
             else warnf(lineno, "tcp_sndbuf_kb", "bad-value");
+        } else if (!strcasecmp(key, "capture_source")) {
+            if (!strcasecmp(val, "pattern")) c->capture_source = CAPTURE_SOURCE_PATTERN;
+            else if (!strcasecmp(val, "fb")) c->capture_source = CAPTURE_SOURCE_FB;
+            else warnf(lineno, "capture_source", "bad-value");
+        } else if (!strcasecmp(key, "fb_method")) {
+            if (!strcasecmp(val, "auto")) c->fb_method = FBM_AUTO;
+            else if (!strcasecmp(val, "bit31")) c->fb_method = FBM_BIT31;
+            else if (!strcasecmp(val, "vram")) c->fb_method = FBM_VRAM;
+            else if (!strcasecmp(val, "gsp")) c->fb_method = FBM_GSP;
+            else warnf(lineno, "fb_method", "bad-value");
+        } else if (!strcasecmp(key, "capture_eye")) {
+            if (!strcasecmp(val, "left")) c->capture_eye = 0;
+            else if (!strcasecmp(val, "right")) c->capture_eye = 1;
+            else warnf(lineno, "capture_eye", "bad-value");
+        } else if (!strcasecmp(key, "fb_select")) {
+            if (!strcasecmp(val, "own")) c->fb_select = FBSEL_OWN;
+            else if (!strcasecmp(val, "bottom")) c->fb_select = FBSEL_BOTTOM;
+            else warnf(lineno, "fb_select", "bad-value");
+        } else if (!strcasecmp(key, "sleep_pause")) {
+            if (!strcasecmp(val, "on")) c->sleep_pause = 1;
+            else if (!strcasecmp(val, "off")) c->sleep_pause = 0;
+            else warnf(lineno, "sleep_pause", "bad-value");
+        } else if (!strcasecmp(key, "encode_core")) {
+            if (!strcasecmp(val, "default")) c->encode_core = -2;
+            else if (parse_int_strict(val, &v) && v >= 0 && v <= 3) c->encode_core = (int)v;
+            else warnf(lineno, "encode_core", "bad-value");
         } else {
             warnf(lineno, key, "unknown-key");
         }
@@ -470,6 +500,55 @@ static void shutdown_watch_thread(void *arg) {
     }
 }
 
+/* ---------------- sleep watch (review pass 2, sleep_pause=on) -----
+ * The streamer is RunnableOnSleep, so without this it keeps encoding
+ * with the lid shut. A sysmodule cannot cheaply take part in PTM's
+ * sleep handshake (subscribing to the 0x101.. sleep notifications
+ * obliges the subscriber to reply/ack through ptm:sysm, or sleep is
+ * held up), so this polls the read-only ptm:u GetShellState instead:
+ * lid shut -> g.paused (capture starts no new frames); lid open ->
+ * resume. Needs ptm:u in the exheader (the -ext CXI); on the default
+ * CXI ptmuInit fails, which is logged and the watch simply ends. */
+static void sleep_watch_thread(void *arg) {
+    (void)arg;
+    Result r = ptmuInit();
+    if (R_FAILED(r)) {
+        slogf("3DSCAP SLEEP watch=off reason=ptm-unavailable code=0x%08lX", (unsigned long)r);
+        return;
+    }
+    slogf("3DSCAP SLEEP watch=on source=ptm:u-shell poll_ms=250");
+    uint32_t since = 0;
+    int errors = 0;
+    while (!g.shutdown_req) {
+        u8 open = 1;
+        r = PTMU_GetShellState(&open);
+        if (R_FAILED(r)) {
+            if (++errors == 1)
+                slogf("3DSCAP SLEEP poll-error code=0x%08lX", (unsigned long)r);
+            if (errors >= 20) {          /* ~5 s of errors: give up, unpause */
+                g.paused = 0;
+                slogf("3DSCAP SLEEP watch=off reason=poll-errors");
+                break;
+            }
+        } else {
+            errors = 0;
+            int shut = open ? 0 : 1;
+            if (shut && !g.paused) {
+                since = now_ms();
+                g.paused = 1;
+                slogf("3DSCAP SLEEP state=paused reason=lid-closed");
+            } else if (!shut && g.paused) {
+                uint32_t d = now_ms() - since;
+                g.paused_ms_total += d;
+                g.paused = 0;
+                slogf("3DSCAP SLEEP state=resumed paused_ms=%lu", (unsigned long)d);
+            }
+        }
+        svcSleepThread(250000000ULL);   /* 250 ms */
+    }
+    ptmuExit();
+}
+
 /* ---------------- main / supervisor ---------------- */
 int main(void) {
     memset(&g, 0, sizeof(g));
@@ -504,14 +583,19 @@ int main(void) {
           g.cfg.log_on ? "on" : "off");
     /* New fields go at the END of this line: tools/parse_capture_log.py
      * matches the established prefix and ignores what follows. */
-    slogf("3DSCAP CONFIG source=%s port=%d fps_cap=%d quality=%d screens=%s discovery=%s ladder=%s encoder_reuse=%s tcp_sndbuf_kb=%d",
+    slogf("3DSCAP CONFIG source=%s port=%d fps_cap=%d quality=%d screens=%s discovery=%s ladder=%s encoder_reuse=%s tcp_sndbuf_kb=%d capture_source=%s fb_method=%s capture_eye=%s fb_select=%s sleep_pause=%s encode_core=%d",
           g.cfg.source_sd ? "sd" : "defaults", g.cfg.port, g.cfg.fps_cap,
           g.cfg.jpeg_quality,
           g.cfg.screens == 0 ? "top" : g.cfg.screens == 1 ? "bottom" : "both",
           g.cfg.discovery_on ? "on" : "off",
           g.cfg.ladder_variant == LADDER_HALFRES_A ? "halfres_a" :
           g.cfg.ladder_variant == LADDER_HALFRES_B ? "halfres_b" : "pinned",
-          g.cfg.encoder_reuse ? "on" : "off", g.cfg.tcp_sndbuf_kb);
+          g.cfg.encoder_reuse ? "on" : "off", g.cfg.tcp_sndbuf_kb,
+          g.cfg.capture_source == CAPTURE_SOURCE_FB ? "fb" : "pattern",
+          fbsrc_method_name(g.cfg.fb_method),
+          g.cfg.capture_eye ? "right" : "left",
+          g.cfg.fb_select == FBSEL_BOTTOM ? "bottom" : "own",
+          g.cfg.sleep_pause ? "on" : "off", g.cfg.encode_core);
     for (int i = 0; i < warn_count; i++) slogf("%s", warn_lines[i]);
 
     /* Static arena: requested == allocated by construction. Total is
@@ -530,14 +614,42 @@ int main(void) {
         park_inert();
     }
 
+    /* Capture source (review pass 2). Default: the synthetic pattern,
+     * exactly as before. capture_source=fb tries the real framebuffers
+     * and falls back to the pattern per frame on any failure. */
+    capture_set_logger(slogf);
+    capture_configure(g.cfg.capture_source, g.cfg.fb_method,
+                      g.cfg.capture_eye, g.cfg.fb_select);
     capture_init();
     uint64_t cs_top = capture_checksum(0);
     uint64_t cs_bot = capture_checksum(1);
-    slogf("3DSCAP FB top phys=0x00000000 bottom phys=0x00000000 result=SYNTHETIC code=0x00000000");
-    slogf("3DSCAP FB read method=synthetic result=OK checksum=0x%016llX nonzero_bytes=%d",
-          (unsigned long long)cs_top, cs_top ? 1 : 0);
-    slogf("3DSCAP FB read method=synthetic screen=bottom result=OK checksum=0x%016llX nonzero_bytes=%d",
-          (unsigned long long)cs_bot, cs_bot ? 1 : 0);
+    int fb_live = 0;
+    if (g.cfg.capture_source == CAPTURE_SOURCE_FB) {
+        uint32_t pa[2] = {0, 0}, fr, st;
+        int ok0 = capture_latch_info(0, &pa[0], &fr, &st) == 0;
+        int ok1 = capture_latch_info(1, &pa[1], &fr, &st) == 0;
+        fb_live = ok0 && ok1;
+        if (fb_live)
+            slogf("3DSCAP FB top phys=0x%08lX bottom phys=0x%08lX result=ADDR_OK code=0x00000000",
+                  (unsigned long)pa[0], (unsigned long)pa[1]);
+        else
+            slogf("3DSCAP FB top phys=0x%08lX bottom phys=0x%08lX result=FAIL reason=%s code=0x00000000",
+                  (unsigned long)pa[0], (unsigned long)pa[1],
+                  capture_fb_ready() ? "latch-failed" : "no-method");
+        const char *m = capture_fb_ready() ? capture_fb_method() : "synthetic";
+        slogf("3DSCAP FB read method=%s result=%s checksum=0x%016llX nonzero_bytes=%d",
+              ok0 ? m : "synthetic", ok0 ? "OK" : "FALLBACK",
+              (unsigned long long)cs_top, cs_top ? 1 : 0);
+        slogf("3DSCAP FB read method=%s screen=bottom result=%s checksum=0x%016llX nonzero_bytes=%d",
+              ok1 ? m : "synthetic", ok1 ? "OK" : "FALLBACK",
+              (unsigned long long)cs_bot, cs_bot ? 1 : 0);
+    } else {
+        slogf("3DSCAP FB top phys=0x00000000 bottom phys=0x00000000 result=SYNTHETIC code=0x00000000");
+        slogf("3DSCAP FB read method=synthetic result=OK checksum=0x%016llX nonzero_bytes=%d",
+              (unsigned long long)cs_top, cs_top ? 1 : 0);
+        slogf("3DSCAP FB read method=synthetic screen=bottom result=OK checksum=0x%016llX nonzero_bytes=%d",
+              (unsigned long long)cs_bot, cs_bot ? 1 : 0);
+    }
     log_flush();
 
     /* Worker threads (ARCHITECTURE SS2.1): Capture highest of ours,
@@ -545,7 +657,20 @@ int main(void) {
      * the supervisor's own. */
     int base_prio = 0x30;   /* supervisor priority reference point */
     Thread t_cap = threadCreate(capture_thread, NULL, 8192, base_prio - 8, -2, false);
-    Thread t_enc = threadCreate(encode_thread, NULL, 16384, base_prio - 4, -2, false);
+    Thread t_enc = NULL;
+    if (g.cfg.encode_core != -2) {
+        /* encode_core=N (review pass 2, default off). Core 1 is the
+         * system core: run there at the lowest priority so system
+         * services always win. A core the exheader does not allow
+         * (the default CXI allows core 0 only) makes threadCreate
+         * fail, and we fall back to the default placement. */
+        int prio = g.cfg.encode_core == 1 ? 0x3F : base_prio - 4;
+        t_enc = threadCreate(encode_thread, NULL, 16384, prio, g.cfg.encode_core, false);
+        slogf("3DSCAP CORE thread=encode requested=%d prio=0x%02X result=%s",
+              g.cfg.encode_core, prio, t_enc ? "OK" : "FAILED fallback=default");
+    }
+    if (!t_enc)
+        t_enc = threadCreate(encode_thread, NULL, 16384, base_prio - 4, -2, false);
     Thread t_net = threadCreate(network_thread, NULL, 8192, base_prio + 4, -2, false);
     Thread t_watch = threadCreate(shutdown_watch_thread, NULL, 8192, base_prio + 4, -2, false);
     if (!t_cap || !t_enc || !t_net || !t_watch) {
@@ -570,7 +695,15 @@ int main(void) {
     if (g.net_listening)
         slogf("3DSCAP NET state=LISTENING port=%d discovery_port=39734 discovery=%s",
               g.cfg.port, g.cfg.discovery_on ? "on" : "off");
-    slogf("3DSCAP SELFTEST result=DEGRADED reason=synthetic-capture");
+    if (g.cfg.sleep_pause &&
+        !threadCreate(sleep_watch_thread, NULL, 4096, base_prio + 4, -2, true))
+        slogf("3DSCAP SLEEP watch=off reason=thread-create");
+    if (fb_live)
+        slogf("3DSCAP SELFTEST result=PASS reason=fb-capture");
+    else if (g.cfg.capture_source == CAPTURE_SOURCE_FB)
+        slogf("3DSCAP SELFTEST result=DEGRADED reason=fb-fallback-pattern");
+    else
+        slogf("3DSCAP SELFTEST result=DEGRADED reason=synthetic-capture");
     log_flush();
 
     /* Supervise: 500 ms governor tick, log flush, 5 s STATS while a
@@ -615,7 +748,9 @@ int main(void) {
              * established prefix): peak1s_pct is the highest trailing-
              * 1 s utilisation the governor saw in this window -- the
              * DESIGN 10.3(8) budget is per 1 s, not per 5 s. */
-            slogf("3DSCAP STATS window_s=5 busy_ms=%llu util_pct=%llu enc_ms_avg=%lu frames_ok=%lu frames_dropped=%lu rung=%d/%d/%s log_dropped=%lu log_lost_bytes=%lu log_write_failed=%d peak1s_pct=%lu",
+            uint32_t fbf = 0, patf = 0;
+            capture_counters(&fbf, &patf);
+            slogf("3DSCAP STATS window_s=5 busy_ms=%llu util_pct=%llu enc_ms_avg=%lu frames_ok=%lu frames_dropped=%lu rung=%d/%d/%s log_dropped=%lu log_lost_bytes=%lu log_write_failed=%d peak1s_pct=%lu fb_frames=%lu pattern_frames=%lu paused=%d",
                   (unsigned long long)(busy / TICKS_PER_MS),
                   (unsigned long long)((busy / TICKS_PER_MS) * 100 / 5000),
                   (unsigned long)enc_ms_avg,
@@ -625,7 +760,8 @@ int main(void) {
                   (unsigned long)g.log_dropped,
                   (unsigned long)g.log_lost_bytes,
                   g.log_write_failed ? 1 : 0,
-                  (unsigned long)(peak_pm / 10));
+                  (unsigned long)(peak_pm / 10),
+                  (unsigned long)fbf, (unsigned long)patf, g.paused ? 1 : 0);
             log_flush();
         }
         if (g.shutdown_req) {
@@ -638,6 +774,7 @@ int main(void) {
             break;
         }
     }
+    capture_shutdown();
     if (log_file) fclose(log_file);
     return 0;
 }

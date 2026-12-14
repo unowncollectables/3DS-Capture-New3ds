@@ -38,6 +38,14 @@ struct Config {
                           * screen instead of create/destroy per frame */
     int tcp_sndbuf_kb;   /* tcp_sndbuf_kb=N (16..256): SO_SNDBUF on the
                           * viewer socket; 0 = leave the soc default */
+    /* Review pass 2 -- all default OFF / unchanged behaviour: */
+    int capture_source;  /* capture_source=pattern (default) | fb */
+    int fb_method;       /* fb_method=auto (default) | bit31 | vram | gsp */
+    int capture_eye;     /* capture_eye=left (default) | right (top, 3D) */
+    int fb_select;       /* fb_select=own (default) | bottom */
+    int sleep_pause;     /* sleep_pause=on: pause while the lid is shut
+                          * (needs ptm:u, i.e. the -ext CXI) */
+    int encode_core;     /* encode_core=default (-2) | 0..3 */
     int source_sd;       /* 1 if config.txt was read */
 };
 
@@ -110,6 +118,10 @@ struct Shared {
     volatile int encode_busy;
 
     uint64_t boot_tick;
+
+    /* sleep_pause (review pass 2): set by the sleep watch thread */
+    volatile int paused;
+    uint32_t paused_ms_total;
 };
 
 extern struct Shared g;

@@ -43,6 +43,9 @@ void capture_thread(void *arg) {
     for (;;) {
         if (g.shutdown_req || g.inert) { svcSleepThread(100000000ULL); continue; }
         if (!g.client_connected) { svcSleepThread(50000000ULL); next_top = 0; continue; }
+        /* sleep_pause: lid shut -> start no new frames; pacing restarts
+         * from scratch on resume (no burst of catch-up frames). */
+        if (g.paused) { svcSleepThread(50000000ULL); next_top = 0; continue; }
         uint32_t t = now_ms();
         int top_fps = gov_top_fps();
         int bot_fps = gov_bottom_fps();

@@ -97,6 +97,11 @@ RE_CPUFRAC_EXPLICIT = re.compile(r"cpu_frac=([0-9]*\.?[0-9]+)")
 # governor saw in the window (the DESIGN budget is per 1 s). Older
 # builds' STATS lines simply lack it.
 RE_PEAK1S = re.compile(r"\bpeak1s_pct=(\d+)")
+# Review pass 2 (module-stream capture_source=fb, sleep_pause,
+# encode_core): key=value event lines, kept as dicts. STATS gains
+# trailing fb_frames= / pattern_frames= / paused= (optional).
+RE_KV_EVENT = re.compile(r"3DSCAP (CAPTURE|SLEEP|CORE)\b\s*(.*)$")
+RE_STATS_FB = re.compile(r"\bfb_frames=(\d+) pattern_frames=(\d+)(?: paused=(\d))?")
 
 # --- Phase 1 probe lines (module-probe/source/main.c; formats verbatim).
 # Added by the s2-triage dry run: the probe's capture.log is a different
@@ -484,6 +489,7 @@ def parse(text):
         "dsp_reads": [], "dsp_summaries": [],
         "paths": [], "probe2_tries": [], "probe2_fingerprint": None,
         "probe2_backdoor": None,
+        "capture_events": [], "sleep_events": [], "core_events": [],
     }
     prev_ok = prev_drop = 0
     for lineno, raw in enumerate(text.splitlines(), 1):
@@ -674,6 +680,10 @@ def parse(text):
                 "screens": scr,
                 "peak1s": (int(RE_PEAK1S.search(line).group(1)) / 100.0
                            if RE_PEAK1S.search(line) else None),
+                "fb_frames": (int(RE_STATS_FB.search(line).group(1))
+                              if RE_STATS_FB.search(line) else None),
+                "pattern_frames": (int(RE_STATS_FB.search(line).group(2))
+                                   if RE_STATS_FB.search(line) else None),
             })
             prev_ok, prev_drop = ok, drop
             continue
@@ -715,6 +725,13 @@ def parse(text):
                 "nonzero_bytes": int(m.group(3)) if m.group(3) else 0,
                 "match_window64": m.group(4) or "",
                 "reason": m.group(5) or "", "line": lineno}
+            continue
+        m = RE_KV_EVENT.search(line)
+        if m:
+            kv = dict(re.findall(r"([\w:]+)=(\S+)", m.group(2)))
+            key = {"CAPTURE": "capture_events", "SLEEP": "sleep_events",
+                   "CORE": "core_events"}[m.group(1)]
+            out[key].append({"line": lineno, "kv": kv, "text": line})
             continue
         if "3DSCAP PROBE2" in line:
             out["probe_events"].append({"line": lineno, "text": line})
@@ -992,6 +1009,12 @@ def print_report(p, s):
             print("combined: %s" % c)
     print("net: %d client connects, %d client-gones, %d net events total"
           % (s["client_connects"], s["client_gones"], len(p["net_events"])))
+    for key, label in (("capture_events", "CAPTURE"), ("sleep_events", "SLEEP"),
+                       ("core_events", "CORE")):
+        if p[key]:
+            print("%s events: %d" % (label, len(p[key])))
+            for e in p[key][:12]:
+                print("  line %d: %s" % (e["line"], e["text"].split("3DSCAP ", 1)[-1]))
     if p["health"]:
         print("HEALTH EVENTS (wedged workers): %d" % len(p["health"]))
         for h in p["health"]:
@@ -1181,6 +1204,25 @@ def selftest():
          and p["ladder"][0]["to"] == "R1"),
         ("verdict FAIL (max 0.30 > 0.25)", s["cpu_frac"]["verdict"] == "FAIL"),
         ("windows_over = 1", s["cpu_frac"]["windows_over_target"] == 1),
+        ("capture/sleep/core events parsed, STATS fb counters read",
+         (lambda q: len(q["capture_events"]) == 3
+          and q["capture_events"][1]["kv"].get("state") == "LIVE"
+          and q["capture_events"][2]["kv"].get("reason") == "addr-range"
+          and q["sleep_events"][1]["kv"].get("paused_ms") == "1500"
+          and q["core_events"][0]["kv"].get("result") == "OK"
+          and q["stats"][0]["fb_frames"] == 140
+          and q["stats"][0]["pattern_frames"] == 3
+          and not q["unparsed_3dscap"])(parse(
+             "3DSCAP CAPTURE init source=fb requested=auto method=bit31 luma=yes result=ok eye=left\n"
+             "3DSCAP CAPTURE screen=top state=LIVE pa=0x18000000 fmt=0x042 stride=720 rows=400 eye=left\n"
+             "3DSCAP CAPTURE screen=top state=FALLBACK reason=addr-range fb_frames=9\n"
+             "3DSCAP SLEEP state=paused reason=lid-closed\n"
+             "3DSCAP SLEEP state=resumed paused_ms=1500\n"
+             "3DSCAP CORE thread=encode requested=1 prio=0x3F result=OK\n"
+             "3DSCAP STATS window_s=5 busy_ms=500 util_pct=10 enc_ms_avg=12"
+             " frames_ok=1 frames_dropped=0 rung=20/70/top log_dropped=0"
+             " log_lost_bytes=0 log_write_failed=0 peak1s_pct=12"
+             " fb_frames=140 pattern_frames=3 paused=0\n"))),
         ("peak1s_pct parsed and gates the verdict",
          summarise(parse(
              "3DSCAP STATS window_s=5 busy_ms=500 util_pct=10 enc_ms_avg=12"

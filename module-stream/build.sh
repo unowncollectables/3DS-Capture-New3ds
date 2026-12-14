@@ -17,5 +17,7 @@ make "$@"
 # (BUILDING.md section 4), and the probe family uses ...caa01.
 case " $* " in
 	*" clean "*) ;;
-	*) python3 verify_cxi.py 3dscapture.cxi --expect-program-id 00040130000caa02 ;;
+	*) python3 check_rsf_diff.py
+	   python3 verify_cxi.py 3dscapture.cxi --expect-program-id 00040130000caa02
+	   python3 verify_cxi.py 3dscapture-ext.cxi --expect-program-id 00040130000caa02 ;;
 esac

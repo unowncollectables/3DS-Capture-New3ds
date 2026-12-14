@@ -1,0 +1,115 @@
+# stream-ext.rsf -- the OPT-IN "-ext" exheader for 3dscapture-ext.cxi.
+#
+# Generated from stream.rsf by hand; differences (and ONLY these):
+#   AffinityMask 1 -> 3        encode_core=1 may place the encoder on
+#                              core 1 (IdealProcessor stays 0, so every
+#                              thread created with the default core
+#                              still lands on core 0, as before)
+#   CanAccessCore2: true       encode_core=2 on New 3DS (if the kernel
+#                              lets a sysmodule use it; else fallback)
+#   + gsp::Gpu                 fb_method=gsp (ImportDisplayCaptureInfo
+#                              only; the GPU right is never taken)
+#   + ptm:u                    sleep_pause=on (GetShellState only)
+#   + MemoryMapping VRAM :r    fb_method=vram / gsp pixel reads through
+#                              the kernel-enforced READ-ONLY static
+#                              window 0x1F000000 (probe2-map.rsf's line)
+# Same program ID (00040130000caa02): put EITHER 3dscapture.cxi OR
+# 3dscapture-ext.cxi on the SD as /luma/sysmodules/00040130000CAA02.cxi.
+# Every feature these grants enable is still OFF until config.txt
+# turns it on. Keep the two files in sync (tools check: verify_cxi.py
+# --ext-diff in module-stream/build.sh).
+BasicInfo:
+  Title                   : 3dscapstream
+  CompanyCode             : "00"
+  ProductCode             : CTR-CAPT-STREAM
+  ContentType             : Application
+  Logo                    : None
+
+TitleInfo:
+  UniqueId                : 0x00CAA
+  Category                : Base
+  Version                 : 2
+
+Option:
+  UseOnSD                 : false
+  FreeProductCode         : true
+  MediaFootPadding        : false
+  EnableCrypt             : false
+  EnableCompress          : false
+
+AccessControlInfo:
+  IdealProcessor                : 0
+  AffinityMask                  : 3
+  Priority                      : 30
+  DisableDebug                  : false
+  EnableForceDebug              : false
+  CanWriteSharedPage            : false
+  CanUsePrivilegedPriority      : false
+  CanUseNonAlphabetAndNumber    : false
+  PermitMainFunctionArgument    : false
+  CanShareDeviceMemory          : false
+  CanAccessCore2                : true
+  RunnableOnSleep               : true
+  SpecialMemoryArrange          : false
+  ResourceLimitCategory         : Other
+
+  CoreVersion                   : 2
+  DescVersion                   : 2
+
+  MemoryType                    : Base
+  HandleTableSize               : 64
+
+  SystemCallAccess:
+    ArbitrateAddress: 34
+    Break: 60
+    CancelTimer: 28
+    ClearEvent: 25
+    ClearTimer: 29
+    CloseHandle: 35
+    ConnectToPort: 45
+    ControlMemory: 1
+    CreateAddressArbiter: 33
+    CreateEvent: 23
+    CreateMemoryBlock: 30
+    CreateMutex: 19
+    CreateSemaphore: 21
+    CreateThread: 8
+    CreateTimer: 26
+    DuplicateHandle: 39
+    ExitProcess: 3
+    ExitThread: 9
+    GetProcessId: 53
+    GetSystemInfo: 42
+    GetSystemTick: 40
+    GetThreadId: 55
+    MapMemoryBlock: 31
+    OutputDebugString: 61
+    QueryMemory: 2
+    ReleaseMutex: 20
+    ReleaseSemaphore: 22
+    SendSyncRequest: 50
+    SetTimer: 27
+    SignalEvent: 24
+    SleepThread: 10
+    UnmapMemoryBlock: 32
+    WaitSynchronization1: 36
+    WaitSynchronizationN: 37
+
+  MemoryMapping:
+    - 0x1F000000 - 0x1F5FFFFF:r
+
+  InterruptNumbers:
+  ServiceAccessControl:
+    - "srv:"
+    - "fs:USER"
+    - "soc:U"
+    - "gsp::Gpu"
+    - "ptm:u"
+  FileSystemAccess:
+    - DirectSdmc
+    - DirectSdmcWrite
+
+SystemControlInfo:
+  SaveDataSize: 0KB
+  RemasterVersion: 0
+  StackSize: 0x8000
