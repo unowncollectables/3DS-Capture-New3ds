@@ -22,9 +22,21 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import session_triage as ST  # noqa: E402
 
-PROBE2_FIXTURES = os.path.join(HERE, "..", "s2-triage", "probe2-logs")
-SPIKE2_CENTRAL = os.path.join(HERE, "..", "s4-polish",
-                              "synthetic-spike2.log")
+def _first_existing(*paths):
+    """First path that exists, else the last (so the error names it)."""
+    for p in paths:
+        if os.path.exists(p):
+            return p
+    return paths[-1]
+
+
+# Repository layout first (tools/fixtures/), then the original lane layout.
+PROBE2_FIXTURES = _first_existing(
+    os.path.join(HERE, "fixtures", "probe2-logs"),
+    os.path.join(HERE, "..", "s2-triage", "probe2-logs"))
+SPIKE2_CENTRAL = _first_existing(
+    os.path.join(HERE, "fixtures", "synthetic-spike2.log"),
+    os.path.join(HERE, "..", "s4-polish", "synthetic-spike2.log"))
 RUNNER = os.path.join(HERE, "session_triage.py")
 
 RESULTS = []
@@ -190,6 +202,15 @@ class Session:
 
 
 def main():
+    if not os.path.isdir(PROBE2_FIXTURES):
+        # The five synthetic probe-2 logs (lanes/s2-triage/probe2-logs)
+        # are not in this repository or in the Drive snapshot. Say so
+        # plainly instead of dying in open().
+        print("SKIP: probe-2 fixture logs not found (looked in %s)."
+              % PROBE2_FIXTURES)
+        print("Copy the lanes/s2-triage/probe2-logs/ folder to "
+              "tools/fixtures/probe2-logs/ to run this selftest.")
+        return 2
     tmp = tempfile.mkdtemp(prefix="s5-triage-selftest-")
     S = Session(tmp)
     missing = os.path.join(tmp, "does-not-exist.log")
