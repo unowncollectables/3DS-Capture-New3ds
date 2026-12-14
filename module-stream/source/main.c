@@ -621,6 +621,14 @@ int main(void) {
     capture_configure(g.cfg.capture_source, g.cfg.fb_method,
                       g.cfg.capture_eye, g.cfg.fb_select);
     capture_init();
+    if (capture_fb_ready()) {
+        /* The first register/pixel read follows. Put everything so far
+         * on the SD first: if that read faults (e.g. a Luma without the
+         * physical-memory window), the log ends on this line and says
+         * exactly which step it was (probe discipline). */
+        slogf("3DSCAP CAPTURE try=first-read method=%s", capture_fb_method());
+        log_flush();
+    }
     uint64_t cs_top = capture_checksum(0);
     uint64_t cs_bot = capture_checksum(1);
     int fb_live = 0;
