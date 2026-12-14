@@ -2,4 +2,4 @@ capture_source=fb
 fb_method=bit31
 screens=both
 # keep the bottom screen at 2 fps even at the slowest rungs (R4/R5)
-bottom_floor_fps=2
+bottom_floor_fps=5

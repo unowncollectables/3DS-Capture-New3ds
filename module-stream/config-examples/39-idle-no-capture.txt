@@ -1,0 +1,7 @@
+# Round 4 control for "Black 2 would not load": the module is resident
+# and listening, but capture_source=pattern means it NEVER reads the
+# GPU registers or the real framebuffers. If Black 2 loads with this
+# but not with step 15, the screen reads are involved; if it fails with
+# this too, it is the module's mere presence (memory, services).
+capture_source=pattern
+screens=top

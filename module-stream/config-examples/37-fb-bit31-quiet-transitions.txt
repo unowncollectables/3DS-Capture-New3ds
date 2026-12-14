@@ -1,0 +1,13 @@
+# Round 4 (Black 2 would not load with the module running): step 15 plus
+# transition_quiet_ms=2000. When either screen changes layout (an app
+# starting or exiting), BOTH screens stop touching the GPU registers and
+# framebuffer memory for 2 s, instead of only the one that changed.
+# Test: start the module, connect Witness, then open Black 2 from HOME.
+# Log: CONFIG3 ... transition_quiet_ms=2000
+capture_source=fb
+fb_method=bit31
+screens=both
+bottom_floor_fps=5
+fb_gpu_guard=on
+encode_prio=low
+transition_quiet_ms=2000

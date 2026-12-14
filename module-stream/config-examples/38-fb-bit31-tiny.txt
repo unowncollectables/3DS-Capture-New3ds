@@ -1,0 +1,13 @@
+# Round 4 (Black 2 would not load): the smallest footprint the module
+# can run in. Step 15 with a 64 KiB network buffer (default 256 KiB),
+# and the quiet-transition hold. Streaming
+# may be a little slower; the point is to see if Black 2 loads.
+# Log: CONFIG3 soc_buffer_kb=64 ... and SYSINIT commit_free_now.
+capture_source=fb
+fb_method=bit31
+screens=both
+bottom_floor_fps=5
+fb_gpu_guard=on
+encode_prio=low
+soc_buffer_kb=64
+transition_quiet_ms=2000

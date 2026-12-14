@@ -1,0 +1,15 @@
+# Round 4 (Witness bottom screen stalled): step 15 plus send_timeout_ms=1000.
+# The module drops the viewer if one send() is stuck for 250 ms (a Wi-Fi
+# hiccup, or the game hogging the CPU); Witness then needs ~2 s to
+# reconnect, which looks like a frozen picture. 1000 ms rides it out
+# (frames are dropped instead, never the connection).
+# The bottom screen now keeps at least 5 fps by default (was 2).
+# Log: CONFIG3 ... send_timeout_ms=1000, and no "CLIENT_GONE
+# reason=send-timeout-or-error" lines.
+capture_source=fb
+fb_method=bit31
+screens=both
+bottom_floor_fps=5
+fb_gpu_guard=on
+encode_prio=low
+send_timeout_ms=1000

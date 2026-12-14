@@ -10,6 +10,6 @@ fb_method=bit31
 screens=both
 # PROTOCOL turns the bottom screen off at the slowest rungs (R4/R5);
 # keep it coming at 2 fps there so Witness always shows both screens.
-bottom_floor_fps=2
+bottom_floor_fps=5
 fb_gpu_guard=on
 encode_prio=low

@@ -1,4 +1,4 @@
-3DS CAPTURE -- HARDWARE TEST CHECKLIST (steps 00 to 35)
+3DS CAPTURE -- HARDWARE TEST CHECKLIST (steps 00 to 39)
 =========================================================
 
 What is on this SD package
@@ -86,6 +86,34 @@ If 3 or 4 still freeze, send the logs and say which; the older A-I
 tests (configs 17, 18, 33, 00) are still on the card if needed.
 
 
+ROUND 4 -- Black 2 would not load / Witness bottom screen stalls
+------------------------------------------------------------------
+What changed (all in the module, no new permissions):
+  - It is smaller: 384 KiB heap (was 1 MiB), 256 KiB network block (was
+    512 KiB). About 0.9 MB less of the shared system memory.
+  - The bottom screen now keeps at least 5 fps (was 2) -- the 2 fps floor
+    is what looked like a frozen bottom screen in Witness.
+  - Only a real layout change (pixel format / rows / stride) counts as a
+    screen change now. The 3D bit and double-buffer flips never did
+    anything wrong, but bits 8-9 flipping caused extra 300 ms settles.
+  - STATS has top_ok= bot_ok= (frames sent per screen) and commit_free=.
+Do these in order, fresh boot, module started from the CIA:
+  1  Config 15. Open Black 2 from HOME. Does it load?
+  2  Control: config 39 (module resident, NEVER reads the screens).
+     Open Black 2. Loads = the screen reads were the problem. Still
+     fails = just having the module resident is (memory/services).
+  3  Control: do NOT start the module at all, open Black 2. If THAT
+     fails too, it is not the module. Please also send Black 2's own
+     log from the SD card (its log folder) from every attempt.
+  4  Config 37 (quiet 2 s) and config 38 (smallest). Open Black 2 while
+     Witness is connected. Loads on one of them = tell me which.
+  5  Play pinball a few minutes with config 15, then 36. Compare how the
+     bottom screen looks in Witness. Send capture.log: look at the STATS
+     bot_ok= and any "CLIENT_GONE" lines.
+If Black 2 still fails on 2 and 3 are fine, send capture.log,
+capture-1.log, and Black 2's log.
+
+
 The steps
 ---------
 00  00-default.txt  (either build)
@@ -138,6 +166,10 @@ The steps
 34  34-fb-bit31-legacy-appinit.txt  (default build)  freeze-fix test 6
     (diagnostic: expected to freeze -- go back to 15 after)
 35  35-fb-bit31-heap-greedy.txt  (default build)     freeze-fix test 7
+36  36-fb-bit31-steady-stream.txt  (default build)   round 4 test 5
+37  37-fb-bit31-quiet-transitions.txt  (default build) round 4 test 4
+38  38-fb-bit31-tiny.txt  (default build)            round 4 test 4
+39  39-idle-no-capture.txt  (default build)          round 4 test 2 (control)
 
     During 10-18 also note: any ghosting/stale image, game slowdown,
     and the STATS lines (enc_ms_avg, peak1s_pct, fb_frames,
