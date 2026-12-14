@@ -133,6 +133,70 @@ Caveat: on core 1 the encoder runs only when the system core is idle,
 so wall-clock encode times (and the governor's cpu_frac) can rise; the
 governor then lowers the rate, which is the safe direction.
 
+## 4a. Tearing: `fb_snapshot=on` (default off)
+
+A frame is encoded slice by slice over several milliseconds while the
+game may flip buffers (or redraw the one we latched), so a frame can
+mix two pictures. The STATS line now ends with `fb_flips_mid=N`:
+frames whose displayed buffer changed between the latch and the end of
+the read (a likely tear). `fb_snapshot=on` converts the whole frame
+in one burst at slice 0 and serves the slices from that copy, shrinking
+the tear window from the encode time to the burst. Only HALF-RES frames
+are snapshotted: a full-res copy (288,000 B) does not fit the module's
+1,572,864 B ceiling (headroom 163,528 B before this); the half-res
+buffer is 72,000 B of heap, allocated on first use only when the toggle
+is on (no memory -> `CAPTURE snapshot=off reason=no-memory`, and the
+frame is read as before). Full-res frames log
+`CAPTURE snapshot=half-only` once and are read as before. Pair it with
+`ladder_variant=halfres_a` (config-examples/14).
+
+## 4b. Caches: `fb_cache=flush` (default off, -ext CXI)
+
+The static VRAM mapping is a cached mapping (Rosalina's own source
+marks its VRAM pointer "cached"), and the New 3DS has a 2 MB L2, so the
+`vram`/`gsp` paths could return lines of an older frame (ghosting).
+`fb_cache=flush` calls svcFlushProcessDataCache over the latched frame
+before reading it. It is a clean+invalidate, never an invalidate-only:
+an invalidate could throw away dirty lines that game code on another
+core wrote to the same memory. The SVC is granted only by
+stream-ext.rsf, so the module calls it only when it has detected the
+-ext VRAM window (the two grants come from the same RSF, enforced by
+check_rsf_diff.py); on the default CXI it logs
+`CAPTURE cache=off reason=needs-ext-cxi` and never makes the call
+(an ungranted SVC would kill the module). If the kernel refuses the
+range (e.g. the bit-31 window, which the kernel does not track), it
+logs `cache=off reason=refused` once and reads as before.
+
+## 4c. Review pass 3 sweep (what changed and why)
+
+- Register snapshot: the five PDC registers are separate reads; a mode
+  switch between them could pair one mode's address with another's
+  format/stride. Now two identical snapshots are required (3 tries),
+  else that frame is the pattern with `reason=reg-unstable`.
+- FCRAM bound: the region sum can be smaller than physical RAM (an
+  old-model title's layout on New 3DS) and wrongly rejected real
+  buffers as `addr-range`; with Luma the bound is raised to the real
+  size (Luma GetSystemInfo 0x10000/0x201 = New 3DS -> 256 MB, else
+  128 MB). Reads stay inside physical FCRAM either way.
+- Shutdown: the fb session was closed while the encode thread could
+  still be mid-read. The encode thread now exits on shutdown; main
+  wakes and joins it (300 ms) and only then closes the session; if it
+  does not stop, the handle is left to process exit
+  (`CAPTURE shutdown=deferred reason=encoder-busy`).
+- Log cap: after 40 transitions the log went silent forever; it now
+  adds a `CAPTURE suppressed=N ...` summary every 1000 transitions.
+- Checked and left alone: bit-31 window bounds (VA = PA | 0x80000000
+  stays below 0xB0000000 for every accepted PA); stride/format/wide
+  checks (fbconv_check runs before every pointer is formed, overflow
+  included); a mid-stream format change (each frame re-latches and
+  keeps one latch, so a change lands on a frame boundary; a buffer
+  freed mid-frame is still mapped physical memory, read only); sleep
+  pause (no new frame starts while paused; the one in flight finishes
+  or aborts). Known limitation: with `encode_core=1` the encoder holds
+  the ring/stats locks briefly on a core where system threads can
+  pre-empt it, so the network thread can wait on it; shutdown does not
+  depend on it (STREAM_END is sent without the ring lock).
+
 ## 5. Which CXI
 
 `module-stream/build.sh` builds two files from the same ELF, both
@@ -141,7 +205,8 @@ program ID 00040130000caa02:
 - `3dscapture.cxi` — default exheader (srv:, fs:USER, soc:U; core 0).
   Supports `capture_source=fb` with `fb_method=bit31`/`auto` only.
 - `3dscapture-ext.cxi` — `stream-ext.rsf`: + gsp::Gpu, + ptm:u, +
-  read-only VRAM mapping, AffinityMask 3, CanAccessCore2. Needed for
+  read-only VRAM mapping, + FlushProcessDataCache, AffinityMask 3,
+  CanAccessCore2. Needed for
   `fb_method=vram|gsp`, `sleep_pause=on` and `encode_core=1|2`.
 
 Copy exactly one of them to `/luma/sysmodules/00040130000CAA02.cxi`.

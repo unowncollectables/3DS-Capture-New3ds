@@ -1,0 +1,9 @@
+# Tearing A/B for step 10: read each HALF-RES frame in one burst before
+# encoding it. Snapshots only half-res frames (full-res would not fit the
+# memory budget), so this also turns on the half-res ladder; the
+# governor uses half-res when it has to slow down. Compare the STATS
+# field fb_flips_mid with step 10 (lower = fewer torn frames).
+capture_source=fb
+fb_method=bit31
+fb_snapshot=on
+ladder_variant=halfres_a

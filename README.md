@@ -116,6 +116,8 @@ with none of them set the module behaves exactly as before):
 | `fb_method=auto\|bit31\|vram\|gsp` | how fb finds/reads the framebuffers (`docs/CAPTURE.md` §1) | vram/gsp: -ext CXI |
 | `capture_eye=right` | top screen streams the 3D right eye (when 3D is on) | -- |
 | `fb_select=bottom` | pick the live buffer the way Rosalina does | -- |
+| `fb_snapshot=on` | read each half-res frame in one burst before encoding (less tearing; +72,000 B heap) | -- |
+| `fb_cache=flush` | flush our cached view of the frame before reading (stale/ghost frames via the VRAM window) | -ext CXI |
 | `sleep_pause=on` | pause encoding while the lid is shut | -ext CXI |
 | `encode_core=1` / `2` | run the encoder on core 1 (or New 3DS core 2); falls back if refused | -ext CXI |
 | `encoder_reuse=on`, `tcp_sndbuf_kb=N` | performance A/B toggles | -- |

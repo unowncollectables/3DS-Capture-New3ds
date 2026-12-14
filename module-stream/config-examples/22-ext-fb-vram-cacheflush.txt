@@ -1,0 +1,7 @@
+# Only if step 20 shows ghosting or an old frame: the VRAM window is a
+# cached mapping, so flush (clean + invalidate, never discard) our view
+# of the frame before reading it. If the system refuses, the log says
+# CAPTURE cache=off reason=... and reading carries on as in step 20.
+capture_source=fb
+fb_method=vram
+fb_cache=flush

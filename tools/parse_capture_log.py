@@ -102,6 +102,9 @@ RE_PEAK1S = re.compile(r"\bpeak1s_pct=(\d+)")
 # trailing fb_frames= / pattern_frames= / paused= (optional).
 RE_KV_EVENT = re.compile(r"3DSCAP (CAPTURE|SLEEP|CORE)\b\s*(.*)$")
 RE_STATS_FB = re.compile(r"\bfb_frames=(\d+) pattern_frames=(\d+)(?: paused=(\d))?")
+# Review pass 3: frames whose displayed buffer changed while being read
+# (a likely tear; compare fb_snapshot=on/off). Optional.
+RE_STATS_FLIPS = re.compile(r"\bfb_flips_mid=(\d+)")
 
 # --- Phase 1 probe lines (module-probe/source/main.c; formats verbatim).
 # Added by the s2-triage dry run: the probe's capture.log is a different
@@ -684,6 +687,8 @@ def parse(text):
                               if RE_STATS_FB.search(line) else None),
                 "pattern_frames": (int(RE_STATS_FB.search(line).group(2))
                                    if RE_STATS_FB.search(line) else None),
+                "fb_flips_mid": (int(RE_STATS_FLIPS.search(line).group(1))
+                                 if RE_STATS_FLIPS.search(line) else None),
             })
             prev_ok, prev_drop = ok, drop
             continue
@@ -1212,6 +1217,7 @@ def selftest():
           and q["core_events"][0]["kv"].get("result") == "OK"
           and q["stats"][0]["fb_frames"] == 140
           and q["stats"][0]["pattern_frames"] == 3
+          and q["stats"][0]["fb_flips_mid"] == 7
           and not q["unparsed_3dscap"])(parse(
              "3DSCAP CAPTURE init source=fb requested=auto method=bit31 luma=yes result=ok eye=left\n"
              "3DSCAP CAPTURE screen=top state=LIVE pa=0x18000000 fmt=0x042 stride=720 rows=400 eye=left\n"
@@ -1222,7 +1228,7 @@ def selftest():
              "3DSCAP STATS window_s=5 busy_ms=500 util_pct=10 enc_ms_avg=12"
              " frames_ok=1 frames_dropped=0 rung=20/70/top log_dropped=0"
              " log_lost_bytes=0 log_write_failed=0 peak1s_pct=12"
-             " fb_frames=140 pattern_frames=3 paused=0\n"))),
+             " fb_frames=140 pattern_frames=3 paused=0 fb_flips_mid=7\n"))),
         ("peak1s_pct parsed and gates the verdict",
          summarise(parse(
              "3DSCAP STATS window_s=5 busy_ms=500 util_pct=10 enc_ms_avg=12"

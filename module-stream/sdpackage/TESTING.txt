@@ -67,7 +67,13 @@ The steps
     Only if steps 10-12 showed tearing, flicker or a one-frame lag.
     Expect: same picture; tell us if it looks better or worse.
 
-    During 10-13 also note: any ghosting/stale image, game slowdown,
+14  14-fb-bit31-snapshot.txt  (default build)
+    Tearing A/B. Same picture as step 10 but half resolution. Note
+    whether tearing (a split picture when things move fast) is rarer
+    than step 10, and compare the STATS field fb_flips_mid (lower is
+    better). Log: CAPTURE init ... snapshot=on
+
+    During 10-14 also note: any ghosting/stale image, game slowdown,
     and the STATS lines (enc_ms_avg, peak1s_pct, fb_frames,
     pattern_frames).
 
@@ -79,6 +85,12 @@ The steps
 21  21-ext-fb-gsp.txt  (-ext build)
     Expect: real screens; addresses come from the GPU service instead
     of the registers.
+
+22  22-ext-fb-vram-cacheflush.txt  (-ext build)
+    Only if step 20 showed ghosting or an old frame. Expect: the same
+    picture without the ghosting. If the log says
+    CAPTURE cache=off reason=..., the flush was refused and it behaved
+    exactly like step 20 (that is an answer too).
 
 30  30-ext-sleep-pause.txt  (-ext build)
     While streaming, shut the lid for ~10 s, then open it.
@@ -93,10 +105,6 @@ The steps
 32  32-ext-encode-core2.txt  (-ext build, New 3DS)
     Log: either result=OK or "FAILED fallback=default" (harmless).
     Same comparison as step 31.
-
-Optional, any step: add the line  fb_snapshot=on  to the config (see
-config-examples/README.md). It copies each strip of the screen before
-encoding it, which may reduce tearing. Note whether tearing changes.
 
 Removing everything
 -------------------
