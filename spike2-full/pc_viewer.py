@@ -16,7 +16,8 @@ STREAM_END rule. A header-rule failure = desync: close the connection.
 A CRC mismatch only: discard that frame, count it corrupt, continue
 (framing stays intact). A JPEG decode failure likewise discards+counts.
 
-Usage: pc_viewer.py <console-ip> | --probe [ip] | --selftest
+Usage: pc_viewer.py <console-ip> [--port N] [--scale 1|2|3] [--no-probe]
+       pc_viewer.py --probe <console-ip> | --selftest      (see --help)
 """
 import io, socket, struct, sys, threading, time, zlib
 
@@ -107,20 +108,31 @@ def parse_header(hdr_bytes):
                 half_res=half, resolution_label=resolution_label(screen_id, w, h),
                 payload_len=payload_len, tick_ms=tick_ms, payload_crc=payload_crc)
 
-def recv_exact(sock, n):
+def recv_exact(sock, n, stop=None, idle_ok=False):
+    """Read exactly n bytes. With a socket timeout set, a timeout that
+    hits BEFORE the first byte of an `idle_ok` read propagates as
+    socket.timeout (nothing consumed, safe to retry); a timeout in the
+    middle of a read keeps waiting, because abandoning a half-read
+    packet would desynchronise the stream. `stop` (a threading.Event)
+    ends the wait."""
     buf = bytearray()
     while len(buf) < n:
-        chunk = sock.recv(n - len(buf))
+        try:
+            chunk = sock.recv(n - len(buf))
+        except socket.timeout:
+            if idle_ok and not buf: raise
+            if stop is not None and stop.is_set(): raise ConnectionError("stopped") from None
+            continue
         if not chunk: raise ConnectionError("peer closed")
         buf += chunk
     return bytes(buf)
 
-def read_frame(sock):
+def read_frame(sock, stop=None):
     """Read one packet. Returns (header, payload) for a good frame,
     (header, None) for a CRC-corrupt frame (discarded per S2.6, framing
     intact), or a STREAM_END header with payload b''. Raises DesyncError
     on header-rule failure, ConnectionError on EOF."""
-    hdr = parse_header(recv_exact(sock, 32))
+    hdr = parse_header(recv_exact(sock, 32, stop, idle_ok=True))
     if hdr["payload_len"] == 0:  # STREAM_END (validated in parse_header)
         # F-P1 (lane S5-VIEWER-CHAIN case 9b; the Witness fixed this
         # class as F-W1): a len-0 payload's CRC is crc32(b"") == 0.
@@ -130,7 +142,7 @@ def read_frame(sock):
         if hdr["payload_crc"] != crc32(b""):
             return hdr, None
         return hdr, b""
-    payload = recv_exact(sock, hdr["payload_len"])
+    payload = recv_exact(sock, hdr["payload_len"], stop)
     if crc32(payload) != hdr["payload_crc"]:
         return hdr, None
     return hdr, payload
@@ -191,67 +203,110 @@ def probe(ip, timeout=1.0):
     return port, version
 
 # ---------------- live view ----------------
-def view(ip):
-    import tkinter as tk
-    port = TCP_PORT
-    found = probe(ip)
-    if found: port = found[0]
-    sock = socket.create_connection((ip, port), timeout=10)
-    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-    root = tk.Tk(); root.title("witnesscast-spike2-full viewer (WCF2)")
-    labels = {}
-    for sid in (0, 1):
-        name, w, h = SCREENS[sid]
-        img = tk.PhotoImage(width=w * 2, height=h * 2)
-        lbl = tk.Label(root, image=img, text=name, compound="top")
-        lbl.pack(); labels[sid] = lbl
-    stats = {"n": {0: 0, 1: 0}, "corrupt": 0, "t": time.time(), "last": {},
-             "dropped": {0: 0, 1: 0}, "res": {}}
-    def ppm2(rgb, w, h):
-        rows = []
-        for y in range(h):
-            row = bytearray()
-            for x in range(w):
-                i = (y * w + x) * 3; row += rgb[i:i+3] * 2
-            rows.append(bytes(row))
-        return b"P6\n%d %d\n255\n" % (w * 2, h * 2) + b"".join(r * 2 for r in rows)
-    def loop2():
-        try:
-            hdr, payload = read_frame(sock)
-            # F-P2: account every packet's counter at intake (before
-            # decode, like wcapture._note_packet), so a lossy stream
-            # shows its drops instead of looking like a clean slow one.
+def display_ppm(rgb, w, h, scale=2):
+    """Binary PPM for Tk's PhotoImage, nearest-neighbour upscaled by an
+    integer `scale`. Uses Pillow's C resize (the old per-pixel Python
+    loop cost ~100 ms per top frame, which was the viewer's real fps
+    ceiling); scale 1 passes the pixels through."""
+    if scale != 1:
+        if Image is None: raise RuntimeError("Pillow required for the WCF2 viewer")
+        rgb = Image.frombytes("RGB", (w, h), rgb).resize(
+            (w * scale, h * scale), Image.NEAREST).tobytes()
+        w, h = w * scale, h * scale
+    return b"P6\n%d %d\n255\n" % (w, h) + rgb
+
+def receiver(sock, out_q, stop):
+    """Socket thread: read + decode frames, hand ready PPM bytes (or a
+    final status string) to the Tk thread through `out_q`. The Tk
+    thread never blocks on the network, so the window stays
+    responsive and closes cleanly even when the console goes quiet."""
+    stats = {"last": {}, "dropped": {0: 0, 1: 0}, "corrupt": 0}
+    try:
+        while not stop.is_set():
+            try:
+                hdr, payload = read_frame(sock, stop)
+            except socket.timeout:
+                continue   # a quiet console is not an error; keep waiting
             account_counter(stats["last"], stats["dropped"], hdr,
                             corrupt=(payload is None))
             if payload is None:
                 stats["corrupt"] += 1
-            elif payload:
+            elif not payload:
+                out_q.put(("end", "console ended the stream"))
+                return
+            else:
                 rgb = decode_jpeg(payload, hdr["width"], hdr["height"])
-                if rgb is None: stats["corrupt"] += 1
+                if rgb is None:
+                    stats["corrupt"] += 1
                 else:
                     sid = hdr["screen_id"]
-                    # Half-res: upscale to native display size for
-                    # display only; the label always tells the truth.
                     drgb, dw, dh = upscale_to_display(
                         rgb, sid, hdr["width"], hdr["height"])
-                    new = tk.PhotoImage(data=ppm2(drgb, dw, dh))
-                    labels[sid].configure(image=new, text=hdr["resolution_label"])
-                    labels[sid].image = new
-                    stats["n"][sid] += 1
-                    stats["res"][sid] = hdr["resolution_label"]
-            now = time.time()
-            if now - stats["t"] >= 1.0:
-                dt = now - stats["t"]
-                res = "; ".join(stats["res"][s] for s in sorted(stats["res"])) or "no frames yet"
-                root.title(f"witnesscast-spike2-full {ip} -- top {stats['n'][0]/dt:.1f} fps "
-                           f"bottom {stats['n'][1]/dt:.1f} fps corrupt={stats['corrupt']} "
-                           f"dropped={stats['dropped']} "
-                           f"counters={stats['last']} res: {res}")
-                stats["n"] = {0: 0, 1: 0}; stats["t"] = now
-        except Exception as e:
-            root.title(f"witnesscast-spike2-full -- disconnected ({e})"); return
-        root.after(1, loop2)
-    root.after(1, loop2); root.mainloop()
+                    out_q.put(("frame", sid, drgb, dw, dh,
+                               hdr["resolution_label"]))
+            out_q.put(("stats", dict(stats["last"]), dict(stats["dropped"]),
+                       stats["corrupt"]))
+    except (OSError, ConnectionError, DesyncError, RuntimeError) as e:
+        if not stop.is_set():
+            out_q.put(("end", f"{type(e).__name__}: {e}"))
+
+def view(ip, port=None, scale=2, use_probe=True, timeout=10.0):
+    import queue
+    import tkinter as tk
+    if port is None:
+        port = TCP_PORT
+        if use_probe:
+            found = probe(ip)
+            if found: port = found[0]
+    sock = socket.create_connection((ip, port), timeout=timeout)
+    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    sock.settimeout(1.0)   # short, so the receiver can notice `stop`
+    root = tk.Tk(); root.title("witnesscast-spike2-full viewer (WCF2)")
+    labels = {}
+    for sid in (0, 1):
+        name, w, h = SCREENS[sid]
+        img = tk.PhotoImage(width=w * scale, height=h * scale)
+        lbl = tk.Label(root, image=img, text=name, compound="top")
+        lbl.pack(); labels[sid] = lbl
+    out_q = queue.Queue(maxsize=8)
+    stop = threading.Event()
+    threading.Thread(target=receiver, args=(sock, out_q, stop), daemon=True).start()
+    st = {"n": {0: 0, 1: 0}, "t": time.time(), "last": {}, "dropped": {0: 0, 1: 0},
+          "corrupt": 0, "res": {}}
+    def on_close():
+        stop.set()
+        try: sock.close()
+        except OSError: pass
+        root.destroy()
+    root.protocol("WM_DELETE_WINDOW", on_close)
+    def pump():
+        newest = {}
+        try:
+            while True:   # drain: show only the newest frame per screen
+                item = out_q.get_nowait()
+                if item[0] == "frame": newest[item[1]] = item
+                elif item[0] == "stats": st["last"], st["dropped"], st["corrupt"] = item[1:]
+                elif item[0] == "end":
+                    root.title(f"witnesscast-spike2-full -- disconnected ({item[1]})")
+                    return
+        except queue.Empty:
+            pass
+        for sid, (_k, _s, drgb, dw, dh, label) in newest.items():
+            new = tk.PhotoImage(data=display_ppm(drgb, dw, dh, 1 if scale == 1 else scale))
+            labels[sid].configure(image=new, text=label)
+            labels[sid].image = new
+            st["n"][sid] += 1; st["res"][sid] = label
+        now = time.time()
+        if now - st["t"] >= 1.0:
+            dt = now - st["t"]
+            res = "; ".join(st["res"][s] for s in sorted(st["res"])) or "no frames yet"
+            root.title(f"witnesscast-spike2-full {ip} -- top {st['n'][0]/dt:.1f} fps "
+                       f"bottom {st['n'][1]/dt:.1f} fps corrupt={st['corrupt']} "
+                       f"dropped={st['dropped']} counters={st['last']} res: {res}")
+            st["n"] = {0: 0, 1: 0}; st["t"] = now
+        root.after(15, pump)
+    root.after(15, pump); root.mainloop()
+    stop.set()
 
 # ---------------- selftest ----------------
 def synthetic_rgb(screen_id, seq, dims=None):
@@ -335,7 +390,7 @@ def selftest(pairs=10, corrupt_top_counter=5):
 
     def px(rgb, w, x, y):
         i = (y * w + x) * 3; return tuple(rgb[i:i+3])
-    def close(c, exp, tol=14): return all(abs(a - b) <= tol for a, b in zip(c, exp))
+    def close(c, exp, tol=14): return all(abs(a - b) <= tol for a, b in zip(c, exp, strict=True))
     top, bot = decoded[0], decoded[1]
     checks = [("top(60,10)=yellow", close(px(top, 400, 60, 10), (255, 255, 0))),
               ("top(10,10)=white", close(px(top, 400, 10, 10), (255, 255, 255))),
@@ -382,8 +437,10 @@ def selftest(pairs=10, corrupt_top_counter=5):
            (0, 200, 120, FLAG_RES_HALF, 8)]  # last: wrong slice_count
     for sid, w, h, fl, sc in bad:
         try:
-            parse_header(raw_hdr(sid, w, h, fl, sc)); assert False, (sid, w, h, fl, sc)
-        except DesyncError: pass
+            parse_header(raw_hdr(sid, w, h, fl, sc))
+        except DesyncError:
+            continue
+        raise AssertionError(f"malformed header accepted: {(sid, w, h, fl, sc)}")
 
     # ---- F-P1 regression (S5-VIEWER-CHAIN case 9b): a forged
     # STREAM_END (CRC 0xDEADBEEF) must come back as a corrupt packet
@@ -439,7 +496,8 @@ def selftest(pairs=10, corrupt_top_counter=5):
     os.makedirs(outdir, exist_ok=True)
     for sid, rgb in decoded.items():
         name, w, h = SCREENS[sid]
-        open(os.path.join(outdir, f"selftest-{name}.ppm"), "wb").write(b"P6\n%d %d\n255\n" % (w, h) + rgb)
+        with open(os.path.join(outdir, f"selftest-{name}.ppm"), "wb") as fh:
+            fh.write(b"P6\n%d %d\n255\n" % (w, h) + rgb)
     print(f"PASS selftest wcf2 packets={total_packets} header_parse=ok packing_vector=ok crc_vector=ok "
           f"crc_corrupt_dropped={corrupt} (top counter {corrupt_top_counter}, no crash, framing intact) "
           f"counters_top={good[0]} counters_bottom={good[1]} gap_top={gap_top} "
@@ -450,12 +508,32 @@ def selftest(pairs=10, corrupt_top_counter=5):
           f" artifacts={outdir}/selftest-top.ppm,{outdir}/selftest-bottom.ppm")
     return 0
 
+def main(argv=None):
+    import argparse
+    ap = argparse.ArgumentParser(
+        description="WCF2 viewer for the 3DS Capture streaming module.",
+        epilog="Needs Pillow (pip install -r requirements.txt) and Tk (bundled with python.org Python).")
+    ap.add_argument("ip", nargs="?", help="console IP address (omit with --selftest)")
+    ap.add_argument("--selftest", action="store_true", help="run the built-in PC-side self-test and exit")
+    ap.add_argument("--probe", action="store_true", help="send one unicast discovery probe to IP and exit")
+    ap.add_argument("--port", type=int, help="TCP data port (default: from discovery, else 39733)")
+    ap.add_argument("--no-probe", action="store_true", help="skip the discovery probe and connect straight to --port/39733")
+    ap.add_argument("--scale", type=int, choices=(1, 2, 3), default=2, help="window zoom factor (default 2)")
+    ap.add_argument("--timeout", type=float, default=10.0, help="TCP connect timeout in seconds (default 10)")
+    a = ap.parse_args(argv)
+    if a.selftest: return selftest()
+    if not a.ip: ap.error("console IP address required (or --selftest)")
+    if a.probe:
+        r = probe(a.ip)
+        print(r if r else f"not found: no WCFP! reply from {a.ip}:{UDP_PORT}")
+        return 0 if r else 1
+    if Image is None:
+        print("Pillow is required: pip install -r requirements.txt", file=sys.stderr); return 2
+    try:
+        view(a.ip, port=a.port, scale=a.scale, use_probe=not a.no_probe, timeout=a.timeout)
+    except OSError as e:
+        print(f"could not connect to {a.ip}: {e}", file=sys.stderr); return 1
+    return 0
+
 if __name__ == "__main__":
-    a = sys.argv[1:]
-    if a and a[0] == "--selftest": sys.exit(selftest())
-    elif a and a[0] == "--probe":
-        r = probe(a[1]) if len(a) > 1 else None
-        print(r if r else "not found (usage: --probe <console-ip> for a unicast WCFP? probe)")
-        sys.exit(0 if r else 1)
-    elif a: view(a[0])
-    else: print(__doc__); sys.exit(2)
+    sys.exit(main())
