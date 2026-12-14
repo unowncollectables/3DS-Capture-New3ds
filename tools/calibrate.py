@@ -227,7 +227,8 @@ def main():
         report = "\n".join(out)
         print(report)
         if a.out:
-            open(a.out, "w").write(report + "\n")
+            with open(a.out, "w", encoding="utf-8") as fh:
+                fh.write(report + "\n")
         return 2
 
     # Achieved fps
@@ -317,7 +318,8 @@ def main():
     report = "\n".join(out)
     print(report)
     if a.out:
-        open(a.out, "w").write(report + "\n")
+        with open(a.out, "w", encoding="utf-8") as fh:
+            fh.write(report + "\n")
     return 0
 
 if __name__ == "__main__":

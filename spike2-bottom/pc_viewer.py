@@ -152,15 +152,15 @@ def synthetic_bottom_payload(seq):
 def decode_counter(fmt, payload):
     """Decode a screen's 16-bit counter from its payload block bits."""
     if fmt == 1:
-        w, h, geom, key = TOP_W, TOP_H, (10, 22, 215, 16), 1  # sample G channel
+        h, geom, key = TOP_H, (10, 22, 215, 16), 1  # sample G channel
     else:
-        w, h, geom, key = BOT_W, BOT_H, (8, 19, 218, 14), 2   # sample R channel
+        h, geom, key = BOT_H, (8, 19, 218, 14), 2   # sample R channel
     x0, pitch, y0, size = geom
     value = 0
     for i in range(16):
         x, y = x0 + i * pitch + size // 2, y0 + size // 2
         s = (x * h + (h - 1 - y)) * 3
-        b, g, r = payload[s], payload[s+1], payload[s+2]
+        g, r = payload[s+1], payload[s+2]
         if (g if key == 1 else r) > 128:
             value |= 1 << i
     return value

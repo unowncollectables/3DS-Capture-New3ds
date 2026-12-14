@@ -51,17 +51,31 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PROJECT = os.path.abspath(os.path.join(HERE, "..", ".."))
 
 
-def _load_module(name, relpath):
-    path = os.path.join(PROJECT, relpath)
-    spec = importlib.util.spec_from_file_location(name, path)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+def _load_module(name, *candidates):
+    """Load `name` from the first existing candidate path.
+
+    Candidates are tried in order: beside this script (the layout of
+    this repository), then the original lane layout under the project
+    root. A missing module is a clear one-line error, not a traceback
+    from deep inside importlib."""
+    for rel in candidates:
+        path = rel if os.path.isabs(rel) else os.path.join(PROJECT, rel)
+        if os.path.isfile(path):
+            spec = importlib.util.spec_from_file_location(name, path)
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules.setdefault(name, mod)
+            spec.loader.exec_module(mod)
+            return mod
+    sys.exit("session_triage: cannot find %s.py (looked in: %s).\n"
+             "This tool needs it as a library; it is not part of this "
+             "repository snapshot yet." % (name, ", ".join(candidates)))
 
 
 PCL = _load_module("parse_capture_log",
+                   os.path.join(HERE, "parse_capture_log.py"),
                    os.path.join("lanes", "s2-hwcards", "parse_capture_log.py"))
 CAL = _load_module("calibrate",
+                   os.path.join(HERE, "calibrate.py"),
                    os.path.join("lanes", "s4-polish", "calibrate.py"))
 
 
@@ -474,8 +488,7 @@ def stage3_calibration(inp, route="bgr8"):
             % (inp["lines"], d["unknown"]))
         return s
     implied = {}
-    for scr, host_ref in (("top", CAL.HOST_TOP_SPIKE_MS),
-                          ("bottom", 0.8 * CAL.HOST_TOP_SPIKE_MS)):
+    for scr in ("top", "bottom"):
         if enc.get(scr):
             pred = CAL.ENC_INSNS[scr] + CAL.CONV_INSNS["bgr8"][scr]
             implied[scr] = enc[scr]["median"] / CAL.insns_to_ms(pred, 1.00)
