@@ -64,6 +64,13 @@ JsliceEnc *jslice_open(int width, int height, int quality,
 JsliceEnc *jslice_open_ex(int width, int height, int quality,
                           uint8_t *out_buf, size_t out_cap,
                           int subsample444) {
+    return jslice_open_opts(width, height, quality, out_buf, out_cap,
+                            subsample444, 0);
+}
+
+JsliceEnc *jslice_open_opts(int width, int height, int quality,
+                            uint8_t *out_buf, size_t out_cap,
+                            int subsample444, int fast) {
     if (width <= 0 || height <= 0 || quality < 1 || quality > 100 ||
         !out_buf || out_cap < 1024)
         return NULL;
@@ -96,6 +103,7 @@ JsliceEnc *jslice_open_ex(int width, int height, int quality,
     enc->cinfo.in_color_space = JCS_RGB;
     jpeg_set_defaults(&enc->cinfo);     /* baseline, Huffman, 4:2:0 */
     jpeg_set_quality(&enc->cinfo, quality, TRUE);
+    if (fast) enc->cinfo.dct_method = JDCT_IFAST;
     if (subsample444) {
         enc->cinfo.comp_info[0].h_samp_factor = 1;
         enc->cinfo.comp_info[0].v_samp_factor = 1;

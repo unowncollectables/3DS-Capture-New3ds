@@ -89,6 +89,11 @@ struct GovState {
     int quality_cap;
     int variant;        /* enum LadderVariant */
     int rung_count;     /* entries in the variant's table */
+    /* CPU thresholds (hardware round 1). Default = PROTOCOL SS5.3's
+     * 25 % budget: down hard > 0.40, down soft > 0.25, clean <= 0.15.
+     * gov_set_cpu_budget() scales all three (x1.6, x1, x0.6). */
+    double cpu_hard, cpu_soft, cpu_clean;
+    int cpu_budget_pct;
 };
 
 struct GovEvent {
@@ -106,6 +111,16 @@ void gov_state_init_variant(struct GovState *s, int fps_cap,
 int  gov_rung_eligible(const struct GovState *s, int idx);
 /* The rung the governor currently sits at (variant-aware). */
 const struct Rung *gov_current(const struct GovState *s);
+
+/* config cpu_budget_pct (10..80; 25 = PROTOCOL default, unchanged
+ * behaviour). Note "ladder_variant=pinned" only picks the rung TABLE
+ * (PROTOCOL SS5.2 R0..R5); the governor always moves along it. With
+ * the 25 % budget a rung is only left upward after 10 s with
+ * cpu_frac <= 15 %, so an encoder that costs more than that even at
+ * the floor rung (R5) stays there -- by design: the next rung up
+ * would cost ~1.5x more and trip the 25 % limit straight away.
+ * Out-of-range values are clamped. */
+void gov_set_cpu_budget(struct GovState *s, int pct);
 
 /* One 500 ms evaluation tick. Returns 1 and fills *ev when the rung
  * changed, else 0. At most one rung per tick (SS5.3). */

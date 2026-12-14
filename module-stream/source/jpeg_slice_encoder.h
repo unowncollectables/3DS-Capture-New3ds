@@ -61,6 +61,14 @@ JsliceEnc *jslice_open_ex(int width, int height, int quality,
                           uint8_t *out_buf, size_t out_cap,
                           int subsample444);
 
+/* Options open (hardware round 1): fast != 0 selects libjpeg's
+ * JDCT_IFAST forward DCT (config jpeg_fast=on, default off): cheaper
+ * on a CPU without SIMD, slightly less accurate at high quality. The
+ * setting survives jslice_reset(). */
+JsliceEnc *jslice_open_opts(int width, int height, int quality,
+                            uint8_t *out_buf, size_t out_cap,
+                            int subsample444, int fast);
+
 /* Feed the next strip: rows points to n_lines * width * 3 bytes of
  * RGB888 (n_lines == JSLICE_LINES except for the final strip).
  * Returns JSLICE_OK / JSLICE_ERR_*. */

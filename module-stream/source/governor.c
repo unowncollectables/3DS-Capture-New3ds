@@ -114,9 +114,24 @@ void gov_state_init_variant(struct GovState *s, int fps_cap,
     s->good_ticks = 0;
     s->dwell_ticks = 0;
     s->backlog_hot = 0;
+    s->cpu_hard = 0.40; s->cpu_soft = 0.25; s->cpu_clean = 0.15;
+    s->cpu_budget_pct = 25;
     s->rung = 2;                                   /* SS5.5 start R2 */
     while (s->rung < s->rung_count - 1 && !gov_rung_eligible(s, s->rung))
         s->rung++;
+}
+
+void gov_set_cpu_budget(struct GovState *s, int pct) {
+    if (pct < 10) pct = 10;
+    if (pct > 80) pct = 80;
+    s->cpu_budget_pct = pct;
+    if (pct == 25) {                  /* exact PROTOCOL constants */
+        s->cpu_hard = 0.40; s->cpu_soft = 0.25; s->cpu_clean = 0.15;
+        return;
+    }
+    s->cpu_soft = pct / 100.0;
+    s->cpu_hard = s->cpu_soft * 1.6;
+    s->cpu_clean = s->cpu_soft * 0.6;
 }
 
 void gov_state_init(struct GovState *s, int fps_cap, int quality_cap) {
@@ -149,12 +164,12 @@ int gov_state_tick(struct GovState *s, const struct GovInputs *in,
 
     const char *cls = NULL;
     int hard = 0;
-    if (in->cpu_frac > 0.40)            { cls = "cpu-hard";        hard = 1; }
+    if (in->cpu_frac > s->cpu_hard)     { cls = "cpu-hard";        hard = 1; }
     else if (in->queue_drops >= 3)      { cls = "queue-drops";     hard = 1; }
     else if (in->aborts >= 1)           { cls = "aborts";          hard = 1; }
     else if (in->send_lat_avg_ms > 200) { cls = "send-lat-hard";   hard = 1; }
     else if (s->backlog_hot >= 2)       { cls = "backlog-hard";    hard = 1; }
-    else if (in->cpu_frac > 0.25)       { cls = "cpu-soft"; }
+    else if (in->cpu_frac > s->cpu_soft) { cls = "cpu-soft"; }
     else if (in->send_lat_avg_ms > 100) { cls = "send-lat-soft"; }
     else if (in->backlog > 0.50)        { cls = "backlog-soft"; }
 
@@ -171,7 +186,7 @@ int gov_state_tick(struct GovState *s, const struct GovInputs *in,
         return 0;                       /* floor: shed by drops */
     }
 
-    int clean = in->cpu_frac <= 0.15 && in->backlog <= 0.10 &&
+    int clean = in->cpu_frac <= s->cpu_clean && in->backlog <= 0.10 &&
                 in->queue_drops == 0 && in->aborts == 0 &&
                 in->send_lat_avg_ms <= 50;
     if (!clean) { s->good_ticks = 0; return 0; }

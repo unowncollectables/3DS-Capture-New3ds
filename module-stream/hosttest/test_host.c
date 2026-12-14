@@ -242,6 +242,100 @@ static void test_governor(void) {
     CHECK(!gov_parse_variant("bogus", &v), "reject bogus variant");
 }
 
+/* Hardware round 1: the ladder climbs back after sustained low load,
+ * and the 25 % budget behaviour seen on hardware is pinned. */
+static int run_ticks(struct GovState *s, double cpu, int n, int *steps_up) {
+    struct GovInputs in = {cpu, 0.0, 0, 0, 0};
+    struct GovEvent ev;
+    int first_up = -1;
+    *steps_up = 0;
+    for (int i = 1; i <= n; i++)
+        if (gov_state_tick(s, &in, &ev) && ev.to < ev.from) {
+            (*steps_up)++;
+            if (first_up < 0) first_up = i;
+        }
+    return first_up;
+}
+static void test_governor_recovery(void) {
+    struct GovState s;
+    struct GovInputs hot = {0.71, 0.0, 0, 0, 0};
+    struct GovEvent ev;
+    gov_state_init_variant(&s, 30, 75, LADDER_PINNED);
+    for (int i = 0; i < 10; i++) gov_state_tick(&s, &hot, &ev);
+    CHECK(s.rung == 5, "hot load sinks to R5 (got R%d)", s.rung);
+    int ups;
+    int first = run_ticks(&s, 0.10, 20, &ups);
+    CHECK(first == 20 && s.rung == 4, "climbs R5->R4 after 10 s clean (tick %d, R%d)", first, s.rung);
+    run_ticks(&s, 0.10, 40, &ups);
+    CHECK(s.rung == 2 && ups == 2, "keeps climbing every 10 s (R%d)", s.rung);
+    run_ticks(&s, 0.10, 200, &ups);
+    CHECK(s.rung == 1, "stops at the best rung the caps allow (q75 cap -> R1, got R%d)", s.rung);
+    /* hysteresis: a single dirty tick resets the good time */
+    gov_state_init_variant(&s, 30, 80, LADDER_PINNED);
+    s.rung = 5;
+    run_ticks(&s, 0.10, 19, &ups);
+    run_ticks(&s, 0.20, 1, &ups);
+    first = run_ticks(&s, 0.10, 19, &ups);
+    CHECK(ups == 0 && s.rung == 5, "a 20%% tick restarts the 10 s clean window");
+    /* hardware log (step 00): util 21 % at R5 never climbs on the
+     * 25 % budget -- by design, R4 would cost ~32 %. */
+    gov_state_init_variant(&s, 30, 75, LADDER_PINNED);
+    s.rung = 5;
+    run_ticks(&s, 0.21, 200, &ups);
+    CHECK(s.rung == 5 && ups == 0, "21 %% at R5 holds on the default budget");
+    /* cpu_budget_pct=50: the same load is clean (<= 30 %) and climbs */
+    gov_state_init_variant(&s, 30, 75, LADDER_PINNED);
+    gov_set_cpu_budget(&s, 50);
+    s.rung = 5;
+    first = run_ticks(&s, 0.21, 20, &ups);
+    CHECK(first == 20 && s.rung == 4, "cpu_budget_pct=50 lets 21 %% climb");
+    /* budget 25 keeps the exact PROTOCOL thresholds */
+    gov_state_init_variant(&s, 30, 80, LADDER_PINNED);
+    gov_set_cpu_budget(&s, 25);
+    struct GovInputs at40 = {0.40, 0.0, 0, 0, 0}, at41 = {0.41, 0.0, 0, 0, 0};
+    CHECK(gov_state_tick(&s, &at40, &ev) && !ev.hard, "0.40 is soft at 25 %%");
+    CHECK(gov_state_tick(&s, &at41, &ev) && ev.hard, "0.41 is hard at 25 %%");
+    gov_set_cpu_budget(&s, 5);
+    CHECK(s.cpu_budget_pct == 10, "budget clamps low");
+    gov_set_cpu_budget(&s, 99);
+    CHECK(s.cpu_budget_pct == 80, "budget clamps high");
+}
+
+static void test_jpeg_fast(void) {
+    JsliceEnc *e = jslice_open_opts(400, 240, 75, staging, sizeof staging, 0, 1);
+    size_t n1 = 0, n2 = 0;
+    CHECK(e && encode_frame(e, 0, 0, 3, &n1) == JSLICE_OK && n1 > 1000 &&
+          staging[0] == 0xFF && staging[1] == 0xD8 &&
+          staging[n1 - 2] == 0xFF && staging[n1 - 1] == 0xD9, "jpeg_fast makes a JPEG");
+    uint8_t *copy = malloc(n1);
+    memcpy(copy, staging, n1);
+    CHECK(jslice_reset(e, 75, staging, sizeof staging) == JSLICE_OK &&
+          encode_frame(e, 0, 0, 3, &n2) == JSLICE_OK && n2 == n1 &&
+          !memcmp(copy, staging, n1), "jpeg_fast survives encoder reuse byte-identically");
+    jslice_close(e);
+    free(copy);
+}
+
+static void bench_jpeg_fast(void) {
+    const int frames = 60;
+    size_t n = 0;
+    double t0 = now_s();
+    for (int i = 0; i < frames; i++) {
+        JsliceEnc *e = jslice_open_opts(400, 240, 40, staging, sizeof staging, 0, 0);
+        encode_frame(e, 0, 0, (uint32_t)i, &n);
+        jslice_close(e);
+    }
+    double t1 = now_s();
+    for (int i = 0; i < frames; i++) {
+        JsliceEnc *e = jslice_open_opts(400, 240, 40, staging, sizeof staging, 0, 1);
+        encode_frame(e, 0, 0, (uint32_t)i, &n);
+        jslice_close(e);
+    }
+    double t2 = now_s();
+    printf("bench jpeg top q40: islow %.3f ms/frame, ifast %.3f ms/frame\n",
+           (t1 - t0) * 1000 / frames, (t2 - t1) * 1000 / frames);
+}
+
 int main(int argc, char **argv) {
     int bench = argc > 1 && strcmp(argv[1], "--bench") == 0;
     test_synth_identity();
@@ -249,8 +343,10 @@ int main(int argc, char **argv) {
     test_probe();
     test_jpeg();
     test_governor();
+    test_governor_recovery();
+    test_jpeg_fast();
     test_fb(&checks, &fails);
-    if (bench) { bench_synth(); bench_jpeg(); bench_fb(); }
+    if (bench) { bench_synth(); bench_jpeg(); bench_jpeg_fast(); bench_fb(); }
     printf("%s: %d checks, %d failed\n", fails ? "HOSTTEST FAIL" : "HOSTTEST PASS", checks, fails);
     return fails ? 1 : 0;
 }
