@@ -6,7 +6,7 @@ the hash stored in the NCCH header, program ID, and the CodeSetInfo
 segment table (text/ro/data addresses, page counts, sizes, bss, stack).
 Cross-checked against ctrtool v1.3.0's dump of hello.cxi (exact match).
 
-Usage: python3 verify_cxi.py <file.cxi>
+Usage: python3 verify_cxi.py <file.cxi> [--expect-program-id 00040130000caa02]
 Exit 0 = PASS, 1 = FAIL.
 """
 import hashlib
@@ -14,7 +14,7 @@ import struct
 import sys
 
 
-def main(path):
+def main(path, expect_pid=None):
     d = open(path, "rb").read()
     ok = True
 
@@ -29,6 +29,8 @@ def main(path):
           units * 0x200 == len(d))
     prog_id = struct.unpack_from("<Q", d, 0x118)[0]
     print(f"     program id: {prog_id:016x}")
+    if expect_pid is not None:
+        check(f"program id == {expect_pid:016x}", prog_id == expect_pid)
     exhdr_size = struct.unpack_from("<I", d, 0x180)[0]
     exhdr = d[0x200:0x200 + exhdr_size]
     check("exheader sha256 matches NCCH header",
@@ -47,4 +49,12 @@ def main(path):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1]))
+    args = sys.argv[1:]
+    want = None
+    if "--expect-program-id" in args:
+        i = args.index("--expect-program-id")
+        want = int(args[i + 1], 16)
+        del args[i:i + 2]
+    if len(args) != 1:
+        sys.exit(__doc__)
+    sys.exit(main(args[0], want))

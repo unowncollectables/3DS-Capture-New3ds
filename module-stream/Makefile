@@ -65,7 +65,9 @@ clean:
 #---------------------------------------------------------------------------------
 else
 
-$(OUTPUT).cxi	:	$(OUTPUT).elf
+# The RSF is a real input: editing it (e.g. TitleInfo Version, which sets
+# the program-ID low byte) must relink the CXI.
+$(OUTPUT).cxi	:	$(OUTPUT).elf $(TOPDIR)/stream.rsf
 	@makerom -f ncch -rsf $(TOPDIR)/stream.rsf -o $@ -elf $<
 	@echo "built ... $(notdir $@)"
 

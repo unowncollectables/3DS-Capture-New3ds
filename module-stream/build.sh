@@ -11,3 +11,11 @@ export DEVKITARM="${DEVKITARM:-$DEVKITPRO/devkitARM}"
 export PATH="$PWD/tools:$DEVKITARM/bin:$DEVKITPRO/tools/bin:$PATH"
 
 make "$@"
+
+# Gate: the streaming module must carry its own program ID. A ...caa01
+# sysmodule ID panics Luma's PM on the direct-LaunchTitle path
+# (BUILDING.md section 4), and the probe family uses ...caa01.
+case " $* " in
+	*" clean "*) ;;
+	*) python3 verify_cxi.py 3dscapture.cxi --expect-program-id 00040130000caa02 ;;
+esac
