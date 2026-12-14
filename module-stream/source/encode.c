@@ -47,6 +47,10 @@ void capture_thread(void *arg) {
          * from scratch on resume (no burst of catch-up frames). */
         if (g.paused) { HB(HB_CAP, HBS_CAP_PAUSED); svcSleepThread(50000000ULL); next_top = 0; continue; }
         HB(HB_CAP, HBS_CAP_PACE);
+        if (capture_all_holding()) {   /* app starting/exiting: stay idle */
+            svcSleepThread(20000000ULL);
+            continue;
+        }
         uint32_t t = now_ms();
         int top_fps = gov_top_fps();
         int bot_fps = gov_bottom_fps();

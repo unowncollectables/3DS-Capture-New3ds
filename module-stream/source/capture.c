@@ -78,19 +78,30 @@ static uint32_t s_quiet_ms;
 void capture_set_clock(capture_clock_fn fn) { s_clock = fn; }
 void capture_set_quiet_ms(uint32_t ms) { s_quiet_ms = ms; }
 
+int capture_all_holding(void) {
+    if (s_source != CAPTURE_SOURCE_FB || !s_fb_ready || !s_clock) return 0;
+    uint32_t now = s_clock();
+    for (int i = 0; i < 2; i++)
+        if (!s_scr[i].holding || (int32_t)(now - s_scr[i].hold_until) >= 0) return 0;
+    return 1;
+}
+
 uint32_t capture_layout_key(int screen, uint32_t fmt_reg) {
     return (fmt_reg & 7u) | ((uint32_t)fbconv_rows(screen, fmt_reg) << 4);
 }
 
-/* A layout change on one screen: with transition_quiet_ms the OTHER
- * screen holds too (an app start/exit changes both together). */
+/* A layout change on one screen: with transition_quiet_ms BOTH
+ * screens hold for that long (an app start/exit changes both). */
 static void quiet_other(int screen) {
+    (void)screen;
     if (!s_clock || !s_quiet_ms) return;
-    struct ScreenState *o = &s_scr[screen ? 0 : 1];
     uint32_t until = s_clock() + s_quiet_ms;
-    if (!o->holding || (int32_t)(until - o->hold_until) > 0) {
-        o->holding = 1;
-        o->hold_until = until;
+    for (int i = 0; i < 2; i++) {
+        struct ScreenState *o = &s_scr[i];
+        if (!o->holding || (int32_t)(until - o->hold_until) > 0) {
+            o->holding = 1;
+            o->hold_until = until;
+        }
     }
 }
 void capture_set_gpu_guard(int on) { s_gpu_guard = on ? 1 : 0; }

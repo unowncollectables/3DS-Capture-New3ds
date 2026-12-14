@@ -122,6 +122,11 @@ void capture_set_quiet_ms(uint32_t ms);
  * (3D enable on a left-eye read, display-mode bits 8-9) do not move a
  * pixel, so toggling them is not a geometry change. */
 uint32_t capture_layout_key(int screen, uint32_t fmt_reg);
+/* 1 while real capture is on and every screen is in a backoff/settle/
+ * quiet hold: the capture thread then starts no frames at all (no
+ * pattern encoding either), so the module is nearly idle while an app
+ * starts or exits. */
+int capture_all_holding(void);
 void capture_guard_counters(uint32_t *skipped, uint32_t *mid_aborts);
 #define CAPTURE_SETTLE_MS       300u
 #define CAPTURE_BACKOFF_MIN_MS  250u

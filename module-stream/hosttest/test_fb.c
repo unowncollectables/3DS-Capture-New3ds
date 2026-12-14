@@ -747,8 +747,10 @@ static void test_round1_guards(void) {
     int lc1 = g_fake.latch_calls[1];
     fake_now += 400; capture_slice_scaled(1, 0, 22, 0, outbuf);
     CHECK(g_fake.latch_calls[1] == lc1, "bottom held while the top transitions (quiet)");
+    CHECK(capture_all_holding() == 1, "both screens holding -> capture thread starts no frames");
     fake_now += 1200; capture_slice_scaled(1, 0, 23, 0, outbuf);
     CHECK(g_fake.latch_calls[1] > lc1, "bottom reads again after the quiet time");
+    CHECK(capture_all_holding() == 0, "hold over -> frames start again");
     capture_set_quiet_ms(0);
 
     capture_set_clock(NULL);
