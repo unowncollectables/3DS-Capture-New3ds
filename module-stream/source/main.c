@@ -35,6 +35,18 @@ uint32_t now_ms(void) {
     return (uint32_t)((svcGetSystemTick() - g.boot_tick) / TICKS_PER_MS);
 }
 
+/* ---------------- heartbeat names (stream.h) ---------------- */
+const char *hb_stage_name(int s) {
+    static const char *const n[HBS_COUNT] = {
+        "-", "idle", "noclient", "paused", "pace", "dispatch",
+        "wait", "open", "read", "jpeg", "finish", "queue", "exit",
+        "socinit", "probe", "accept", "recv", "send", "idle", "shutdown", "exit",
+        "wait", "got",
+        "sleep", "gov", "flush",
+    };
+    return (s >= 0 && s < HBS_COUNT) ? n[s] : "?";
+}
+
 /* ---------------- log ring ---------------- */
 static FILE *log_file = NULL;
 
@@ -228,6 +240,8 @@ static void config_defaults(struct Config *c) {
     c->fb_cache = 0; c->fb_snapshot = 0;
     c->fb_gpu_guard = 0; c->encode_prio_low = 0; c->jpeg_fast = 0;
     c->fb_burst = 0; c->cpu_budget_pct = 25;
+    c->heartbeat = 1; c->poll_relax = 0; c->worker_core = -2;
+    c->bottom_floor_fps = 0;
 }
 
 static void config_load(struct Config *c) {
@@ -393,6 +407,22 @@ static void config_load(struct Config *c) {
             if (parse_int_strict(val, &v) && v >= 10 && v <= 80)
                 c->cpu_budget_pct = (int)v;
             else warnf(lineno, "cpu_budget_pct", "bad-value");
+        } else if (!strcasecmp(key, "heartbeat")) {
+            if (!strcasecmp(val, "on")) c->heartbeat = 1;
+            else if (!strcasecmp(val, "off")) c->heartbeat = 0;
+            else warnf(lineno, "heartbeat", "bad-value");
+        } else if (!strcasecmp(key, "poll_relax")) {
+            if (!strcasecmp(val, "off")) c->poll_relax = 0;
+            else if (!strcasecmp(val, "on")) c->poll_relax = 1;
+            else warnf(lineno, "poll_relax", "bad-value");
+        } else if (!strcasecmp(key, "worker_core")) {
+            if (!strcasecmp(val, "default")) c->worker_core = -2;
+            else if (parse_int_strict(val, &v) && v == 1) c->worker_core = 1;
+            else warnf(lineno, "worker_core", "bad-value");
+        } else if (!strcasecmp(key, "bottom_floor_fps")) {
+            if (parse_int_strict(val, &v) && v >= 0 && v <= 10)
+                c->bottom_floor_fps = (int)v;
+            else warnf(lineno, "bottom_floor_fps", "bad-value");
         } else {
             warnf(lineno, key, "unknown-key");
         }
@@ -416,14 +446,8 @@ static void config_load(struct Config *c) {
 int gov_top_fps(void)   { return gov_current(&g.gov)->top_fps; }
 int gov_quality(void)   { return gov_current(&g.gov)->quality; }
 int gov_bottom_fps(void) {
-    if (g.cfg.screens == 0) return 0;
-    /* screens=bottom has no top frames to share the budget with, so
-     * the bottom screen takes the rung's frame rate. The table's
-     * bottom_fps is the *secondary* rate used beside a top stream
-     * and is 0 from R4 down, which would otherwise make a
-     * bottom-only stream go silent. */
-    if (g.cfg.screens == 1) return gov_current(&g.gov)->top_fps;
-    return gov_current(&g.gov)->bottom_fps;
+    return gov_bottom_fps_for(gov_current(&g.gov), g.cfg.screens,
+                              g.cfg.bottom_floor_fps);
 }
 int gov_half_res(void)  { return gov_current(&g.gov)->half; }
 const char *gov_label(int idx) { return gov_rung_label(g.gov.variant, idx); }
@@ -520,12 +544,17 @@ static void shutdown_watch_thread(void *arg) {
     (void)arg;
     for (;;) {
         u32 notId = 0;
+        HB(HB_SRV, HBS_SRV_WAIT);
         if (R_FAILED(srvReceiveNotification(&notId))) {
             /* Should not happen after a successful srvInit; sleep
              * briefly rather than spin, and keep watching. */
             svcSleepThread(100000000ULL);   /* 100 ms */
             continue;
         }
+        HB(HB_SRV, HBS_SRV_GOT);
+        /* Every notification is evidence (round 2): anything the
+         * system publishes to us around an app exit shows up here. */
+        slogf("3DSCAP SRV notification id=0x%03lX", (unsigned long)notId);
         if (notId == 0x100) {
             g.shutdown_req = 1;
             return;
@@ -606,6 +635,13 @@ int main(void) {
 
     if (g.cfg.log_on && R_SUCCEEDED(fs_rc)) {
         mkdir("sdmc:/3ds-capture", 0777);
+        /* Keep the last two runs (round 2): after a freeze and a
+         * reboot, starting the module again must not wipe the log
+         * that shows the freeze. capture.log -> capture-1.log ->
+         * capture-2.log; the oldest is dropped. */
+        remove("sdmc:/3ds-capture/capture-2.log");
+        rename("sdmc:/3ds-capture/capture-1.log", "sdmc:/3ds-capture/capture-2.log");
+        rename("sdmc:/3ds-capture/capture.log", "sdmc:/3ds-capture/capture-1.log");
         log_file = fopen("sdmc:/3ds-capture/capture.log", "w");
         /* Unbuffered: fwrite's return value is then the exact count
          * of bytes handed to the FS layer, which is what log_flush's
@@ -635,11 +671,13 @@ int main(void) {
      * what parse_capture_log matches). ladder_mode=adaptive says it
      * plainly: ladder=pinned above is the rung TABLE, the governor
      * still moves along it with load (governor.h). */
-    slogf("3DSCAP CONFIG2 fb_gpu_guard=%s encode_prio=%s jpeg_fast=%s fb_burst=%s cpu_budget_pct=%d ladder_mode=adaptive",
+    slogf("3DSCAP CONFIG2 fb_gpu_guard=%s encode_prio=%s jpeg_fast=%s fb_burst=%s cpu_budget_pct=%d ladder_mode=adaptive heartbeat=%s poll_relax=%s worker_core=%d bottom_floor_fps=%d",
           g.cfg.fb_gpu_guard ? "on" : "off",
           g.cfg.encode_prio_low ? "low" : "normal",
           g.cfg.jpeg_fast ? "on" : "off", g.cfg.fb_burst ? "on" : "off",
-          g.cfg.cpu_budget_pct);
+          g.cfg.cpu_budget_pct, g.cfg.heartbeat ? "on" : "off",
+          g.cfg.poll_relax ? "on" : "off", g.cfg.worker_core,
+          g.cfg.bottom_floor_fps);
     for (int i = 0; i < warn_count; i++) slogf("%s", warn_lines[i]);
 
     /* Static arena: requested == allocated by construction. Total is
@@ -712,7 +750,17 @@ int main(void) {
      * then Encode, then Network lowest. Priorities are relative to
      * the supervisor's own. */
     int base_prio = 0x30;   /* supervisor priority reference point */
-    Thread t_cap = threadCreate(capture_thread, NULL, 8192, base_prio - 8, -2, false);
+    /* poll_relax=on (round 2, default off): the capture and network
+     * threads drop below a typical app main thread (0x30) as well. */
+    int cap_prio = g.cfg.poll_relax ? 0x3D : base_prio - 8;
+    int net_prio = g.cfg.poll_relax ? 0x3D : base_prio + 4;
+    /* worker_core=1 (round 2, default off): workers on core 1, away
+     * from the app's core 0. Needs the -ext CXI (AffinityMask 3); on
+     * the default CXI threadCreate fails and we fall back. */
+    int wcore = g.cfg.worker_core == 1 ? 1 : -2;
+    Thread t_cap = threadCreate(capture_thread, NULL, 8192, cap_prio, wcore, false);
+    if (!t_cap && wcore != -2)
+        t_cap = threadCreate(capture_thread, NULL, 8192, cap_prio, -2, false);
     Thread t_enc = NULL;
     if (g.cfg.encode_core != -2) {
         /* encode_core=N (review pass 2, default off). Core 1 is the
@@ -726,6 +774,10 @@ int main(void) {
         slogf("3DSCAP CORE thread=encode requested=%d prio=0x%02X result=%s",
               g.cfg.encode_core, prio, t_enc ? "OK" : "FAILED fallback=default");
     }
+    if (!t_enc && wcore != -2) {
+        int prio = g.cfg.encode_prio_low ? 0x3E : base_prio - 4;
+        t_enc = threadCreate(encode_thread, NULL, 16384, prio, wcore, false);
+    }
     if (!t_enc) {
         /* encode_prio=low: below a typical app main thread (0x30), so
          * on core 0 the encoder only ever gets time the foreground
@@ -736,7 +788,14 @@ int main(void) {
             slogf("3DSCAP CORE thread=encode prio=0x%02X result=%s",
                   prio, t_enc ? "OK" : "FAILED");
     }
-    Thread t_net = threadCreate(network_thread, NULL, 8192, base_prio + 4, -2, false);
+    Thread t_net = threadCreate(network_thread, NULL, 8192, net_prio, wcore, false);
+    int workers_on_core1 = t_net != NULL && wcore == 1;
+    if (!t_net && wcore != -2)
+        t_net = threadCreate(network_thread, NULL, 8192, net_prio, -2, false);
+    if (g.cfg.worker_core == 1 || g.cfg.poll_relax)
+        slogf("3DSCAP CORE workers requested_core=%d net_on_core1=%s cap_prio=0x%02X net_prio=0x%02X",
+              g.cfg.worker_core, workers_on_core1 ? "yes" : "no fallback=default",
+              cap_prio, net_prio);
     Thread t_watch = threadCreate(shutdown_watch_thread, NULL, 8192, base_prio + 4, -2, false);
     if (!t_cap || !t_enc || !t_net || !t_watch) {
         slogf("3DSCAP SELFTEST result=INERT reason=thread-create");
@@ -778,14 +837,30 @@ int main(void) {
     uint32_t stats_accum_ms = 0;
     int sub_tick = 0;
     for (;;) {
-        /* 100 ms steps (hardware round 1): the log is flushed as soon
-         * as anything is in it, so a hard freeze leaves at most ~100 ms
-         * of lines unwritten (was up to 500 ms). The governor and the
-         * STATS window still advance every 500 ms. */
-        svcSleepThread(100000000ULL);  /* 100 ms */
+        /* 125 ms steps: the log is flushed as soon as anything is in
+         * it (a hard freeze loses at most ~125 ms of lines); a HB line
+         * every 250 ms (heartbeat=on, default); governor and STATS
+         * every 500 ms as before. */
+        HB(HB_MAIN, HBS_MAIN_SLEEP);
+        svcSleepThread(125000000ULL);  /* 125 ms */
+        HB(HB_MAIN, HBS_MAIN_FLUSH);
+        sub_tick++;
+        if (g.cfg.heartbeat && (sub_tick & 1) == 0) {
+            uint32_t fbf = 0, patf = 0;
+            capture_counters(&fbf, &patf);
+            slogf("3DSCAP HB t=%lu main=%lu cap=%s/%lu enc=%s/%lu net=%s/%lu srv=%s/%lu client=%d fb=%lu pat=%lu rung=%s",
+                  (unsigned long)now_ms(), (unsigned long)g.hb_count[HB_MAIN],
+                  hb_stage_name(g.hb_stage[HB_CAP]), (unsigned long)g.hb_count[HB_CAP],
+                  hb_stage_name(g.hb_stage[HB_ENC]), (unsigned long)g.hb_count[HB_ENC],
+                  hb_stage_name(g.hb_stage[HB_NET]), (unsigned long)g.hb_count[HB_NET],
+                  hb_stage_name(g.hb_stage[HB_SRV]), (unsigned long)g.hb_count[HB_SRV],
+                  g.client_connected ? 1 : 0, (unsigned long)fbf,
+                  (unsigned long)patf, gov_label(g.gov.rung));
+        }
         if (g.log_used) log_flush();
-        if (++sub_tick < 5 && !g.shutdown_req) continue;
+        if (sub_tick < 4 && !g.shutdown_req) continue;
         sub_tick = 0;
+        HB(HB_MAIN, HBS_MAIN_GOV);
         if (!g.inert) governor_tick_500ms();
         log_flush();
         /* STATS windows start at connect: while no viewer is

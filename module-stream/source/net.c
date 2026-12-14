@@ -161,6 +161,7 @@ void network_thread(void *arg) {
     int backoff_ms = 1000;
     Result rc = -1;
     while (!g.shutdown_req && !g.inert) {
+        HB(HB_NET, HBS_NET_SOCINIT);
         rc = socInit((u32 *)soc_ctx, SOC_CTX_BYTES);
         if (R_SUCCEEDED(rc)) break;
         svcSleepThread((uint64_t)backoff_ms * 1000000ULL);
@@ -201,6 +202,7 @@ void network_thread(void *arg) {
     int client = -1;
     for (;;) {
         if (g.shutdown_req) {
+            HB(HB_NET, HBS_NET_SHUTDOWN);
             /* Clean stop (srv 0x100): tell the viewer in-band before
              * closing (PROTOCOL SS2.4, DECISIONS D23). The supervisor
              * used to enqueue STREAM_END and sleep, but this loop broke
@@ -218,6 +220,7 @@ void network_thread(void *arg) {
         }
         if (g.cfg.discovery_on) {
             if (probe_is_open()) {
+                HB(HB_NET, HBS_NET_PROBE);
                 probe_poll();   /* bounded drain (PROBE_POLL_MAX_PACKETS) */
                 disc_down_logged = 0;
             } else {
@@ -251,6 +254,7 @@ void network_thread(void *arg) {
         }
 
         if (client < 0 && listener >= 0) {
+            HB(HB_NET, HBS_NET_ACCEPT);
             struct sockaddr_in ca; socklen_t cl = sizeof(ca);
             int s = accept(listener, (struct sockaddr *)&ca, &cl);
             if (s < 0 && !accept_idle_errno(errno)) {
@@ -296,6 +300,7 @@ void network_thread(void *arg) {
             /* SS1.3: discard anything the viewer sends. */
             uint8_t sink[256];
             int peer_gone = 0;
+            HB(HB_NET, HBS_NET_RECV);
             for (;;) {
                 ssize_t rn = recv(client, sink, sizeof(sink), MSG_DONTWAIT);
                 if (rn > 0) continue;
@@ -319,6 +324,7 @@ void network_thread(void *arg) {
             uint64_t enq_tick = 0;
             uint32_t len = ring_pop_packet(tx_buf, &enq_tick);
             if (len) {
+                HB(HB_NET, HBS_NET_SEND);
                 /* Send with a 250 ms deadline (SS1.4/SS5.4). */
                 int failed = send_all(client, tx_buf, len, 250) != 0;
                 if (!failed) {
@@ -338,11 +344,15 @@ void network_thread(void *arg) {
                     slogf("3DSCAP NET state=CLIENT_GONE reason=send-timeout-or-error");
                 }
             } else {
-                svcSleepThread(2000000ULL);       /* 2 ms idle poll */
+                HB(HB_NET, HBS_NET_IDLE);
+                /* 2 ms idle poll; poll_relax=on: 10 ms */
+                svcSleepThread(g.cfg.poll_relax ? 10000000ULL : 2000000ULL);
             }
         }
-        if (client < 0) svcSleepThread(10000000ULL);  /* 10 ms accept poll */
+        /* 10 ms accept poll; poll_relax=on: 50 ms */
+        if (client < 0) svcSleepThread(g.cfg.poll_relax ? 50000000ULL : 10000000ULL);
     }
+    HB(HB_NET, HBS_NET_EXIT);
     if (client >= 0) close(client);
     if (listener >= 0) close(listener);
     (void)disc_ok;

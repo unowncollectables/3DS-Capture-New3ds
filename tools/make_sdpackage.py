@@ -35,6 +35,8 @@ MODULE_DST = "luma/sysmodules/%s.cxi" % OWN_TID
 EXT_DST = "3ds-capture/alt/3dscapture-ext.cxi"
 LAUNCHER_DST = "3ds/3dscapture-launcher/3dscapture-launcher.3dsx"
 RUNTIME_FILES = ("3ds-capture/capture.log",
+                 "3ds-capture/capture-1.log",      # previous run (round 2)
+                 "3ds-capture/capture-2.log",      # the run before that
                  "3ds/3dscapture-launcher/launcher.log")
 DEFAULT_CONFIG = """# 3DS Capture -- default config (known-safe: synthetic test pattern).
 # Ready-made alternatives: 3ds-capture/config-examples/ (see TESTING.txt)

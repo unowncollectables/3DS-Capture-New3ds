@@ -56,11 +56,43 @@ struct Config {
     int jpeg_fast;       /* jpeg_fast=on: JDCT_IFAST forward DCT */
     int fb_burst;        /* fb_burst=on: LDM-burst framebuffer reads */
     int cpu_budget_pct;  /* cpu_budget_pct=10..80, default 25 (PROTOCOL) */
+    /* Hardware round 2 (freeze on leaving the HB Launcher, still open): */
+    int heartbeat;       /* heartbeat=on (default): HB line every 250 ms */
+    int poll_relax;      /* poll_relax=on: capture/net threads below the
+                          * app (0x3D) and polling 5-50 ms, not 2-10 ms */
+    int worker_core;     /* worker_core=default (-2) | 1: capture, encode
+                          * and net threads on core 1 (-ext CXI only) */
+    int bottom_floor_fps;/* bottom_floor_fps=0..10, default 0 (PROTOCOL:
+                          * no bottom frames at R4/R5); with screens=both
+                          * the bottom never drops below this rate */
     int source_sd;       /* 1 if config.txt was read */
 };
 
 /* ---- ladder + governor (PROTOCOL SS5.2; pure logic in governor.*) ---- */
 #include "governor.h"
+
+/* ---- heartbeat (hardware round 2) ----
+ * Each thread records where it is (a stage code) and bumps its own
+ * loop counter; the supervisor writes both as one HB line every
+ * 250 ms and flushes at once. After a freeze the last HB line says
+ * which threads were still moving and what each was doing. Plain
+ * volatile stores: torn reads are impossible for these sizes. */
+enum { HB_MAIN = 0, HB_CAP, HB_ENC, HB_NET, HB_SRV, HB_THREADS };
+enum {
+    HBS_NONE = 0,
+    /* capture */ HBS_CAP_IDLE, HBS_CAP_NOCLIENT, HBS_CAP_PAUSED,
+                  HBS_CAP_PACE, HBS_CAP_DISPATCH,
+    /* encode */  HBS_ENC_WAIT, HBS_ENC_OPEN, HBS_ENC_READ, HBS_ENC_JPEG,
+                  HBS_ENC_FINISH, HBS_ENC_QUEUE, HBS_ENC_EXIT,
+    /* net */     HBS_NET_SOCINIT, HBS_NET_PROBE, HBS_NET_ACCEPT,
+                  HBS_NET_RECV, HBS_NET_SEND, HBS_NET_IDLE,
+                  HBS_NET_SHUTDOWN, HBS_NET_EXIT,
+    /* srv */     HBS_SRV_WAIT, HBS_SRV_GOT,
+    /* main */    HBS_MAIN_SLEEP, HBS_MAIN_GOV, HBS_MAIN_FLUSH,
+    HBS_COUNT
+};
+#define HB(t, s) do { g.hb_stage[(t)] = (uint8_t)(s); g.hb_count[(t)]++; } while (0)
+const char *hb_stage_name(int s);
 
 struct Job {
     int screen;
@@ -74,6 +106,8 @@ struct Job {
 
 struct Shared {
     struct Config cfg;
+    volatile uint8_t hb_stage[HB_THREADS];
+    volatile uint32_t hb_count[HB_THREADS];
 
     /* static arena (PROTOCOL SS3.3) */
     uint8_t slice_buf[2][SLICE_BUF_BYTES];

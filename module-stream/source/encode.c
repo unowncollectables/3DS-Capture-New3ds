@@ -41,11 +41,12 @@ void capture_thread(void *arg) {
     (void)arg;
     uint32_t next_top = 0, next_bottom = 0, last_bottom_begin = 0;
     for (;;) {
-        if (g.shutdown_req || g.inert) { svcSleepThread(100000000ULL); continue; }
-        if (!g.client_connected) { svcSleepThread(50000000ULL); next_top = 0; continue; }
+        if (g.shutdown_req || g.inert) { HB(HB_CAP, HBS_CAP_IDLE); svcSleepThread(100000000ULL); continue; }
+        if (!g.client_connected) { HB(HB_CAP, HBS_CAP_NOCLIENT); svcSleepThread(50000000ULL); next_top = 0; continue; }
         /* sleep_pause: lid shut -> start no new frames; pacing restarts
          * from scratch on resume (no burst of catch-up frames). */
-        if (g.paused) { svcSleepThread(50000000ULL); next_top = 0; continue; }
+        if (g.paused) { HB(HB_CAP, HBS_CAP_PAUSED); svcSleepThread(50000000ULL); next_top = 0; continue; }
+        HB(HB_CAP, HBS_CAP_PACE);
         uint32_t t = now_ms();
         int top_fps = gov_top_fps();
         int bot_fps = gov_bottom_fps();
@@ -64,6 +65,7 @@ void capture_thread(void *arg) {
         }
         if (screen >= 0) {
             struct Job job;
+            HB(HB_CAP, HBS_CAP_DISPATCH);
             job.screen = screen;
             job.counter = g.counter[screen]++;       /* SS2.5 consume */
             job.tick_ms = t;
@@ -90,7 +92,8 @@ void capture_thread(void *arg) {
                 next_bottom = t + (uint32_t)(1000 / bot_fps);
             }
         }
-        svcSleepThread(2000000ULL);  /* 2 ms pacing poll */
+        /* 2 ms pacing poll; poll_relax=on: 5 ms */
+        svcSleepThread(g.cfg.poll_relax ? 5000000ULL : 2000000ULL);
     }
 }
 
@@ -105,6 +108,7 @@ void encode_thread(void *arg) {
     JsliceEnc *cached[2] = {NULL, NULL};
     int cached_w[2] = {0, 0}, cached_h[2] = {0, 0};
     for (;;) {
+        HB(HB_ENC, HBS_ENC_WAIT);
         LightEvent_Wait(&g.job_event);
         /* Shutdown (main signals job_event, then joins this thread
          * before closing the capture source): exit, never start a
@@ -135,6 +139,7 @@ void encode_thread(void *arg) {
         uint64_t frame_t0 = now_tick();
         uint64_t deadline_ticks = (uint64_t)job.top_interval_ms * 2 * 268112ULL;
 
+        HB(HB_ENC, HBS_ENC_OPEN);
         const int reuse = g.cfg.encoder_reuse;
         JsliceEnc *enc = NULL;
         if (reuse) {
@@ -161,8 +166,10 @@ void encode_thread(void *arg) {
         for (int s = 0; s < nslices && !aborted; s++) {
             if (g.shutdown_req) { aborted = 1; break; }
             uint64_t t0 = now_tick();
+            HB(HB_ENC, HBS_ENC_READ);
             capture_slice_scaled(screen, s, job.counter, half,
                                  g.slice_buf[s & 1]);
+            HB(HB_ENC, HBS_ENC_JPEG);
             int rc = jslice_feed(enc, g.slice_buf[s & 1],
                                  capture_slice_lines_h(s, half));
             account_busy(t0);
@@ -173,6 +180,7 @@ void encode_thread(void *arg) {
         }
         if (!aborted && enc) {
             uint64_t t0 = now_tick();
+            HB(HB_ENC, HBS_ENC_FINISH);
             if (jslice_finish(enc, &out_len) != JSLICE_OK) aborted = 1;
             account_busy(t0);
         }
@@ -219,6 +227,7 @@ void encode_thread(void *arg) {
         wf.payload = g.staging;
         wf.payload_len = (uint32_t)out_len;
         uint8_t hdr[32];
+        HB(HB_ENC, HBS_ENC_QUEUE);
         wire_pack_frame_header(hdr, &wf);
         uint32_t plen = wf.payload_len;
 
@@ -237,6 +246,7 @@ void encode_thread(void *arg) {
         }
         g.encode_busy = 0;
     }
+    HB(HB_ENC, HBS_ENC_EXIT);
     for (int i = 0; i < 2; i++)
         if (cached[i]) jslice_close(cached[i]);
     g.encode_busy = 0;
