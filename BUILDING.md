@@ -907,8 +907,10 @@ restaged by Shift 2. Its zip still PASSes verifier v2
 | Discovery module | `cd lanes/discovery-viewer && python3 selftest.py` | SELFTEST PASS, 5/5 (re-run 2026-12-11, lane s2-docgaps — §7.3; quiet window required, Trap T-7) |
 | Witness app | `cd ~/workspace/the-witness/app && python3 witness.py --selftest` | SELFTEST PASS, 206/206, v4.2.2 (re-run 2026-12-11, lane s2-docgaps — §8; G-2 closed) |
 | Probe2 CXIs | `python3 lanes/s3-probe2/module-probe2/verify_cxi.py <file>.cxi` | PASS, both variants (§4A) |
-| **All of the PC-side checks, one command** | `make test` (or `make test-all` to add the console builds) | `N passed, 0 failed` (2026-12-13: 21/0/0) |
-| module-stream C host tests | `make -C module-stream/hosttest test` | HOSTTEST PASS, 43 checks |
+| **All of the PC-side checks, one command** | `make test` (or `make test-all` to add the console builds) | `N passed, 0 failed` (2026-12-13 review pass 2: 23/0/0 for `make test-all`) |
+| module-stream C host tests | `make -C module-stream/hosttest test` (`make bench` adds timings) | HOSTTEST PASS, 166 checks (incl. fbconv formats/rotation/stride/wide/half, capture fallback, fb->JPEG chain) |
+| -ext RSF drift | `python3 module-stream/check_rsf_diff.py` | PASS, 6 documented opt-in lines |
+| Config examples | `python3 module-stream/check_config_examples.py` | PASS, all keys known to main.c |
 | WCF2 simulator (in-repo) | `python3 tools/selftest_simulator.py` | PASS (tools/reference_parser.py, half-res aware) |
 | Simulator -> Witness e2e | `python3 tools/e2e_witness.py` | PASS, full + half res, STREAM_END ends the session |
 | Session triage | `python3 tools/selftest_session_triage.py` | SELFTEST PASS 42/42 (fixtures from `tools/fixtures/generate_probe2_logs.py`) |
