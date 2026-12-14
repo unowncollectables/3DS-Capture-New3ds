@@ -27,3 +27,16 @@ capture.log
 *.zip
 module-stream/hosttest/test_host
 tools/jpeg_enc
+# The Witness: per-machine settings and run data (never committed).
+witness/settings.json
+witness/witness-app.log
+witness/witness-*.log
+witness/witness-verdicts.json
+witness/frames/
+witness/3ds-capture/
+witness/*.png
+!witness/logo.png
+witness/ghostpacket-*.zip
+witness/*-digest.txt
+witness/*.sessions-index.json
+witness/.witness-*

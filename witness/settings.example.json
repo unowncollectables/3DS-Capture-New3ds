@@ -1,0 +1,21 @@
+{
+ "_about": "Example of witness/settings.json. The real file is created by The Witness on first run and is not committed (it holds personal paths and the last 3DS address). Copy this to settings.json to start from known defaults, or just delete settings.json to reset.",
+ "beep_on_park": true,
+ "bind": "",
+ "flash_on_park": true,
+ "packet_autosave": false,
+ "port": 39731,
+ "show_feed": true,
+ "show_plain": true,
+ "sound_cues": true,
+ "sound_volume": "medium",
+ "start_minimized": false,
+ "text_size": "normal",
+ "theme": "dark",
+ "tray_icon": true,
+ "capture_autoconnect": false,
+ "capture_last_ip": "",
+ "capture_obs": false,
+ "capture_port": 39733,
+ "capture_size": "auto"
+}
