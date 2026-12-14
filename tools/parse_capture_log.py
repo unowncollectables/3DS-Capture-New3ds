@@ -93,6 +93,10 @@ RE_STATS = re.compile(
     r" rung=(\d+)/(\d+)/(\S+)")
 RE_HEALTH = re.compile(r"3DSCAP HEALTH worker=(\S+) state=(\S+) action=(\S+)")
 RE_CPUFRAC_EXPLICIT = re.compile(r"cpu_frac=([0-9]*\.?[0-9]+)")
+# Review-pass module builds add the highest trailing-1 s utilisation the
+# governor saw in the window (the DESIGN budget is per 1 s). Older
+# builds' STATS lines simply lack it.
+RE_PEAK1S = re.compile(r"\bpeak1s_pct=(\d+)")
 
 # --- Phase 1 probe lines (module-probe/source/main.c; formats verbatim).
 # Added by the s2-triage dry run: the probe's capture.log is a different
@@ -668,6 +672,8 @@ def parse(text):
                 "frames_dropped_delta": drop - prev_drop,
                 "rung": rung_name(fps, q), "top_fps": fps, "quality": q,
                 "screens": scr,
+                "peak1s": (int(RE_PEAK1S.search(line).group(1)) / 100.0
+                           if RE_PEAK1S.search(line) else None),
             })
             prev_ok, prev_drop = ok, drop
             continue
@@ -824,14 +830,20 @@ def summarise(p):
     if p["stats"]:
         cfs = [w["cpu_frac"] for w in p["stats"]]
         encs = [w["enc_ms_avg"] for w in p["stats"]]
+        peaks = [w["peak1s"] for w in p["stats"] if w["peak1s"] is not None]
         s["cpu_frac"] = {
             "mean": round(statistics.fmean(cfs), 4),
             "median": round(statistics.median(cfs), 4),
             "p95": round(pct(cfs, 95), 4), "max": round(max(cfs), 4),
             "target": CPU_FRAC_TARGET,
             "windows_over_target": sum(1 for c in cfs if c > CPU_FRAC_TARGET),
-            "verdict": ("PASS" if max(cfs) <= CPU_FRAC_TARGET else "FAIL"),
-            "note": ("per-STATS-window (window_s as logged, 5 s in the "
+            "verdict": ("PASS" if max(cfs) <= CPU_FRAC_TARGET
+                        and (not peaks or max(peaks) <= CPU_FRAC_TARGET)
+                        else "FAIL"),
+            "peak1s_max": round(max(peaks), 4) if peaks else None,
+            "note": ("per-1-second peaks logged (peak1s_pct): the verdict "
+                     "covers every governor 1 s window" if peaks else
+                     "per-STATS-window (window_s as logged, 5 s in the "
                      "shipped module) -- coarser than DESIGN SS4.1's "
                      "any-1-second window; a PASS here does not prove no "
                      "single second exceeded the ceiling"),
@@ -1015,6 +1027,8 @@ def print_report(p, s):
               "target<=%.2f windows_over=%d -> %s"
               % (cf["mean"], cf["median"], cf["p95"], cf["max"],
                  cf["target"], cf["windows_over_target"], cf["verdict"]))
+        if cf["peak1s_max"] is not None:
+            print("  peak trailing-1s cpu_frac: %.4f" % cf["peak1s_max"])
         print("  note: %s" % cf["note"])
         e = s["enc_ms_avg"]
         print("enc_ms_avg: mean=%.2f median=%.2f p95=%.2f max=%d"
@@ -1167,6 +1181,12 @@ def selftest():
          and p["ladder"][0]["to"] == "R1"),
         ("verdict FAIL (max 0.30 > 0.25)", s["cpu_frac"]["verdict"] == "FAIL"),
         ("windows_over = 1", s["cpu_frac"]["windows_over_target"] == 1),
+        ("peak1s_pct parsed and gates the verdict",
+         summarise(parse(
+             "3DSCAP STATS window_s=5 busy_ms=500 util_pct=10 enc_ms_avg=12"
+             " frames_ok=1 frames_dropped=0 rung=20/70/top log_dropped=0"
+             " log_lost_bytes=0 log_write_failed=0 peak1s_pct=31\n"))
+         ["cpu_frac"]["verdict"] == "FAIL"),
         ("1 discovery answer kept apart from net events",
          len(p["discovery_answers"]) == 1),
         ("half-res ladder labels parse",

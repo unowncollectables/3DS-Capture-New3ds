@@ -387,6 +387,13 @@ static uint32_t gov_lat_sum_prev = 0, gov_lat_cnt_prev = 0;
 static void governor_tick_500ms(void) {
     LightLock_Lock(&g.stats_lock);
     uint64_t busy = g.busy_ticks_sub[0] + g.busy_ticks_sub[1];
+    /* The bucket being retired is exactly the last 500 ms: add it to
+     * the STATS window total, so STATS covers its whole window. */
+    g.stats_busy_ticks += g.busy_ticks_sub[1];
+    {
+        uint32_t pm = (uint32_t)(busy / TICKS_PER_MS);   /* ms per 1 s */
+        if (pm > g.stats_peak_permille) g.stats_peak_permille = pm;
+    }
     g.busy_ticks_sub[0] = g.busy_ticks_sub[1];
     g.busy_ticks_sub[1] = 0;
     uint32_t lat_sum = g.send_lat_sum_ms, lat_cnt = g.send_lat_cnt;
@@ -575,16 +582,40 @@ int main(void) {
         svcSleepThread(500000000ULL);  /* 500 ms */
         if (!g.inert) governor_tick_500ms();
         log_flush();
-        stats_accum_ms += 500;
+        /* STATS windows start at connect: while no viewer is
+         * connected the window and its accumulators are held at zero,
+         * so the first STATS line after a connect covers a real 5 s. */
+        if (!g.client_connected) {
+            stats_accum_ms = 0;
+            LightLock_Lock(&g.stats_lock);
+            g.stats_busy_ticks = 0;
+            g.stats_peak_permille = 0;
+            g.enc_ms_sum = 0; g.enc_frames = 0;
+            LightLock_Unlock(&g.stats_lock);
+        } else {
+            stats_accum_ms += 500;
+        }
         if (g.client_connected && stats_accum_ms >= 5000) {
             stats_accum_ms = 0;
             LightLock_Lock(&g.stats_lock);
-            uint64_t busy = g.busy_ticks_sub[0] + g.busy_ticks_sub[1];
+            /* busy over the whole 5 s window. Before the review pass
+             * this used busy_ticks_sub[0]+[1] -- only the trailing 1 s
+             * -- but divided by 5 s, so busy_ms/util_pct (and every
+             * cpu_frac parse_capture_log derives from them) read ~5x
+             * too low against the 25% budget. */
+            uint64_t busy = g.stats_busy_ticks;
+            uint32_t peak_pm = g.stats_peak_permille;
+            g.stats_busy_ticks = 0;
+            g.stats_peak_permille = 0;
             uint32_t enc_ms_avg = g.enc_frames
                 ? g.enc_ms_sum / g.enc_frames : 0;
             g.enc_ms_sum = 0; g.enc_frames = 0;
             LightLock_Unlock(&g.stats_lock);
-            slogf("3DSCAP STATS window_s=5 busy_ms=%llu util_pct=%llu enc_ms_avg=%lu frames_ok=%lu frames_dropped=%lu rung=%d/%d/%s log_dropped=%lu log_lost_bytes=%lu log_write_failed=%d",
+            /* New fields go at the END (parse_capture_log matches the
+             * established prefix): peak1s_pct is the highest trailing-
+             * 1 s utilisation the governor saw in this window -- the
+             * DESIGN 10.3(8) budget is per 1 s, not per 5 s. */
+            slogf("3DSCAP STATS window_s=5 busy_ms=%llu util_pct=%llu enc_ms_avg=%lu frames_ok=%lu frames_dropped=%lu rung=%d/%d/%s log_dropped=%lu log_lost_bytes=%lu log_write_failed=%d peak1s_pct=%lu",
                   (unsigned long long)(busy / TICKS_PER_MS),
                   (unsigned long long)((busy / TICKS_PER_MS) * 100 / 5000),
                   (unsigned long)enc_ms_avg,
@@ -593,7 +624,8 @@ int main(void) {
                   g.cfg.screens == 0 ? "top" : g.cfg.screens == 1 ? "bottom" : "both",
                   (unsigned long)g.log_dropped,
                   (unsigned long)g.log_lost_bytes,
-                  g.log_write_failed ? 1 : 0);
+                  g.log_write_failed ? 1 : 0,
+                  (unsigned long)(peak_pm / 10));
             log_flush();
         }
         if (g.shutdown_req) {

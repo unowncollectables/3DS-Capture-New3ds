@@ -94,6 +94,8 @@ struct Shared {
     struct GovState gov;
     LightLock stats_lock;
     uint64_t busy_ticks_sub[2];      /* [0]=prev 500ms, [1]=cur 500ms */
+    uint64_t stats_busy_ticks;       /* busy ticks since the last STATS */
+    uint32_t stats_peak_permille;    /* max trailing-1s cpu_frac x1000 */
     uint32_t frames_ok, frames_dropped;
     uint32_t queue_drops_total, aborts_total;
     uint32_t queue_drops_win, aborts_win;   /* trailing-1s, supervisor-kept */
