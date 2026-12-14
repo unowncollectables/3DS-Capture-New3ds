@@ -346,13 +346,27 @@ int gov_top_fps(void)   { return gov_current(&g.gov)->top_fps; }
 int gov_quality(void)   { return gov_current(&g.gov)->quality; }
 int gov_bottom_fps(void) {
     if (g.cfg.screens == 0) return 0;
+    /* screens=bottom has no top frames to share the budget with, so
+     * the bottom screen takes the rung's frame rate. The table's
+     * bottom_fps is the *secondary* rate used beside a top stream
+     * and is 0 from R4 down, which would otherwise make a
+     * bottom-only stream go silent. */
+    if (g.cfg.screens == 1) return gov_current(&g.gov)->top_fps;
     return gov_current(&g.gov)->bottom_fps;
 }
 int gov_half_res(void)  { return gov_current(&g.gov)->half; }
 const char *gov_label(int idx) { return gov_rung_label(g.gov.variant, idx); }
 void gov_on_connect(void) {
-    gov_state_init_variant(&g.gov, g.cfg.fps_cap, g.cfg.jpeg_quality,
+    /* Built on the side and swapped in under stats_lock: this runs on
+     * the network thread while the supervisor may be mid
+     * gov_state_tick(), and the old in-place init briefly exposed a
+     * half-initialised rung to the capture/encode threads. */
+    struct GovState fresh;
+    gov_state_init_variant(&fresh, g.cfg.fps_cap, g.cfg.jpeg_quality,
                            g.cfg.ladder_variant);      /* SS5.5 R2 */
+    LightLock_Lock(&g.stats_lock);
+    g.gov = fresh;
+    LightLock_Unlock(&g.stats_lock);
     g.cfg_changed_pending[0] = 1;
     g.cfg_changed_pending[1] = 1;
 }
@@ -394,7 +408,10 @@ static void governor_tick_500ms(void) {
     g.aborts_win = in.aborts;
 
     struct GovEvent ev;
-    if (gov_state_tick(&g.gov, &in, &ev)) {
+    LightLock_Lock(&g.stats_lock);       /* vs gov_on_connect() */
+    int stepped = gov_state_tick(&g.gov, &in, &ev);
+    LightLock_Unlock(&g.stats_lock);
+    if (stepped) {
         g.cfg_changed_pending[0] = 1;
         g.cfg_changed_pending[1] = 1;
         /* Labels are "R0".."R5" under the pinned variant, so this

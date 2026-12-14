@@ -123,12 +123,17 @@ void network_thread(void *arg) {
         svcSleepThread((uint64_t)backoff_ms * 1000000ULL);
         backoff_ms = backoff_ms < 2000 ? 2000 : backoff_ms < 5000 ? 5000 : 15000;
     }
-    if (R_FAILED(rc)) return;         /* parked by shutdown/inert */
+    if (R_FAILED(rc)) return;         /* parked by shutdown/inert (soc never came up) */
     g.soc_ready_ms = (int)now_ms();
     slogf("3DSCAP SVC name=soc:U result=GRANTED code=0x00000000");
 
     int listener = socket(AF_INET, SOCK_STREAM, 0);
-    if (listener < 0) { slogf("3DSCAP SELFTEST result=INERT reason=socket"); g.inert = 1; return; }
+    if (listener < 0) {
+        slogf("3DSCAP SELFTEST result=INERT reason=socket");
+        g.inert = 1;
+        socExit();                    /* release soc:U on the early-out */
+        return;
+    }
     int one = 1;
     setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
     struct sockaddr_in a;
@@ -141,6 +146,7 @@ void network_thread(void *arg) {
         slogf("3DSCAP SELFTEST result=INERT reason=bind-listen");
         g.inert = 1;
         close(listener);
+        socExit();                    /* release soc:U on the early-out */
         return;
     }
     fcntl(listener, F_SETFL, O_NONBLOCK);
@@ -192,6 +198,7 @@ void network_thread(void *arg) {
                 int nd = 1;
                 setsockopt(client, IPPROTO_TCP, TCP_NODELAY, &nd, sizeof(nd));
                 fcntl(client, F_SETFL, O_NONBLOCK);
+                ring_clear();                     /* no stale frames from a previous viewer */
                 gov_on_connect();                 /* SS5.5 */
                 g.client_connected = 1;
                 slogf("3DSCAP NET state=CLIENT_CONNECTED client=%s",
@@ -205,7 +212,26 @@ void network_thread(void *arg) {
 
             /* SS1.3: discard anything the viewer sends. */
             uint8_t sink[256];
-            while (recv(client, sink, sizeof(sink), MSG_DONTWAIT) > 0) { }
+            int peer_gone = 0;
+            for (;;) {
+                ssize_t rn = recv(client, sink, sizeof(sink), MSG_DONTWAIT);
+                if (rn > 0) continue;
+                /* rn == 0 is an orderly FIN from the viewer; without
+                 * this the module only noticed a closed viewer when a
+                 * later send() failed, and kept refusing new viewers
+                 * (extra connections are accepted+closed) meanwhile. */
+                if (rn == 0 || errno == ECONNRESET || errno == ENOTCONN ||
+                    errno == ECONNABORTED || errno == EPIPE)
+                    peer_gone = 1;
+                break;
+            }
+            if (peer_gone) {
+                close(client); client = -1;
+                g.client_connected = 0;
+                ring_clear();
+                slogf("3DSCAP NET state=CLIENT_GONE reason=peer-closed");
+                continue;
+            }
 
             uint64_t enq_tick = 0;
             uint32_t len = ring_pop_packet(tx_buf, &enq_tick);

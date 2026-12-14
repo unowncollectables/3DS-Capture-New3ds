@@ -69,11 +69,16 @@ void capture_thread(void *arg) {
             job.quality = gov_quality();
             job.half = gov_half_res();
             job.top_interval_ms = top_interval;
+            /* Signal INSIDE the lock: the encode thread clears the
+             * event under the same lock, so a job can never be
+             * published after its wakeup was swallowed (lost-wakeup
+             * would leave job_pending stuck at 1 and stall the
+             * stream for the rest of the session). */
             LightLock_Lock(&g.job_lock);
             g.job = job;
             g.job_pending = 1;
-            LightLock_Unlock(&g.job_lock);
             LightEvent_Signal(&g.job_event);
+            LightLock_Unlock(&g.job_lock);
             if (screen == 0) {
                 next_top = t + (uint32_t)top_interval;
                 if ((int32_t)(next_top - t) < 0) next_top = t;
@@ -93,13 +98,22 @@ void encode_thread(void *arg) {
     int last_sent_half[2] = {-1, -1};
     for (;;) {
         LightEvent_Wait(&g.job_event);
+        /* Take the job, mark busy and clear the wakeup in ONE critical
+         * section (see capture_thread): otherwise capture could see
+         * "not pending, not busy" between these steps and dispatch a
+         * second job, or publish one whose wakeup we then clear. */
         LightLock_Lock(&g.job_lock);
+        if (!g.job_pending) {            /* spurious wakeup */
+            LightEvent_Clear(&g.job_event);
+            LightLock_Unlock(&g.job_lock);
+            continue;
+        }
         struct Job job = g.job;
         g.job_pending = 0;
-        LightLock_Unlock(&g.job_lock);
-        LightEvent_Clear(&g.job_event);
-        if (g.shutdown_req) continue;
         g.encode_busy = 1;
+        LightEvent_Clear(&g.job_event);
+        LightLock_Unlock(&g.job_lock);
+        if (g.shutdown_req) { g.encode_busy = 0; continue; }
 
         int screen = job.screen;
         int half = job.half;
