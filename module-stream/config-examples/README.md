@@ -58,5 +58,19 @@ locks the rung; the governor always moves along the table with load.
 | `worker_core` | `default` / `1` | capture, encoder and network threads on core 1 (-ext CXI only; falls back) |
 | `bottom_floor_fps` | 0..10, default 0 | with `screens=both`, the bottom never drops below this rate (PROTOCOL has it off at R4/R5) |
 
+## Hardware round 3 keys (freeze fix diagnostics)
+
+The freeze fix itself is always on: the module no longer runs
+libctru's application start-up (no APT sign-up, no HID, a fixed 1 MiB
+heap instead of all free system memory). These keys put ONE old
+behaviour back each, only to confirm the cause on hardware:
+
+| Key | Values | What it does |
+|---|---|---|
+| `legacy_appinit` | `off` (default) / `on` | aptInit + hidInit like the old builds (expected to freeze on HOME again) |
+| `heap_greedy` | `off` (default) / `on` | grab all free BASE commit like the old builds |
+
+Configs 34 and 35 are step 15 plus each one.
+
 The module also logs every srv notification it receives
 (`3DSCAP SRV notification id=0x...`).

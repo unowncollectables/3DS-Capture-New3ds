@@ -1,0 +1,14 @@
+# Freeze-fix CONFIRM test (hardware round 3, diagnostic only): step 15
+# plus heap_greedy=on. This puts back the OTHER old start-up habit:
+# grabbing every free byte of the shared system (BASE) memory budget.
+# The new build takes a fixed 1 MiB instead. Expect: no freeze is the
+# likely answer (APT was the main cause); a freeze here means memory
+# starvation mattered too. Log: "SYSINIT heap_greedy=on grabbed=...".
+# Do NOT keep this config -- go back to 15 afterwards.
+capture_source=fb
+fb_method=bit31
+screens=both
+bottom_floor_fps=2
+fb_gpu_guard=on
+encode_prio=low
+heap_greedy=on

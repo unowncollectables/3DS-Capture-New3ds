@@ -1,4 +1,4 @@
-3DS CAPTURE -- HARDWARE TEST CHECKLIST (steps 00 to 32)
+3DS CAPTURE -- HARDWARE TEST CHECKLIST (steps 00 to 35)
 =========================================================
 
 What is on this SD package
@@ -8,11 +8,15 @@ What is on this SD package
                                     needed for steps 20-32). Not active
                                     until you swap it in (see below).
   3ds/3dscapture-launcher/          the launcher (start/stop the module)
+  cias/3dscapture-launcher.cia      the SAME launcher as an installable
+                                    CIA (install with FBI; it shows up on
+                                    the HOME Menu as "3DS Capture
+                                    Launcher"). Uninstall it in FBI any time.
   3ds-capture/config.txt            the config the module reads
   3ds-capture/config-examples/      one ready-made config per step
   3ds-capture/TESTING.txt           this file
 
-Copy the package's 3ds, luma and 3ds-capture folders to the root of the
+Copy the package's 3ds, luma, 3ds-capture and cias folders to the root of the
 SD card (merge with what is there). Luma's "load external FIRMs and
 modules" option must be on.
 
@@ -44,35 +48,42 @@ PC side: on Windows follow docs/WINDOWS-QUICKSTART.md in the repo
 the viewer press h for keys; s saves screenshots, r records video --
 handy for reporting what a step looked like.
 
-FREEZE HUNT (leaving the Homebrew Launcher froze the 3DS twice)
------------------------------------------------------------------
-The module now keeps the last 3 runs: capture.log (newest),
-capture-1.log, capture-2.log. So after a freeze: hold power to turn
-off, turn back on, and carry on -- just send all three logs at the end,
-plus a note of which test froze. Each log now has a "3DSCAP HB" line 4
-times a second, so the last line shows what the module was doing.
+FREEZE HUNT -- round 3: the fix build
+------------------------------------
+What was wrong: the module started up like an APP instead of a
+system module. Before its own code ran, it signed itself up with the
+system's applet manager (APT) as a second "application" next to the
+Homebrew Launcher, and grabbed all free system memory. When you left
+the Homebrew Launcher, the HOME Menu waited for that fake "app" to
+answer, and it never did -- so the 3DS froze. This build starts up the
+system-module way (no APT, a fixed 1 MiB of memory). The capture.log
+now has "3DSCAP SYSINIT ... apt=off" near the top.
 
-With config 15 on the card (no SD swaps for A-E):
-  A  Fresh boot. Open the Homebrew Launcher but do NOT open the capture
-     launcher. Exit the Homebrew Launcher.      (control: no module)
-  B  Fresh boot. Start the module from 3dscapture-launcher, leave the
-     launcher (START), do NOT open Witness. Wait 10 s, then exit the
-     Homebrew Launcher.                         (module idle)
-  C  Fresh boot. Start the module, then press X (stop) in the
-     launcher, leave it, exit the Homebrew Launcher.
-                                                (module started+stopped)
-  D  Fresh boot. Start the module, connect Witness, watch 10 s, close
-     Witness, wait 5 s, exit the Homebrew Launcher.
-                                                (streamed, then idle)
-  E  Fresh boot. Start the module, connect Witness, and exit the
-     Homebrew Launcher WHILE it streams. Watch Witness: does its
-     picture keep moving after the 3DS screen freezes? (If yes, the
-     module is still alive and something else is stuck.)
-Then with an SD swap each:
-  F  config 17 + test E.     G  config 18 + test E.
-  H  -ext build + config 33 + test E.
-  I  config 00 (colour bars) + test E.
-Stop at the first test that does NOT freeze in F-I and say which.
+The module still keeps the last 3 runs (capture.log, capture-1.log,
+capture-2.log). After any freeze: hold power, turn back on, carry on,
+send all three logs at the end with a note of which test froze.
+
+Do these in order, each from a fresh boot, with config 15 unless it
+says otherwise:
+  1  CIA install (once). In FBI: SD -> cias -> 3dscapture-launcher.cia
+     -> Install. A "3DS Capture Launcher" icon appears on the HOME Menu.
+  2  CIA start. From the HOME Menu open 3DS Capture Launcher, press A.
+     It goes back to the HOME Menu by itself. Open any normal game or
+     app, play 10 s, then press HOME and close it.
+                         (does closing a NORMAL app freeze? should not)
+  3  Old test B. Homebrew Launcher -> 3dscapture-launcher -> A, then
+     START, wait 10 s, exit the Homebrew Launcher.   (should not freeze)
+  4  Old test E. Start the module, connect Witness, exit the Homebrew
+     Launcher WHILE it streams.  (should not freeze; Witness keeps
+     showing the HOME Menu)
+  5  Stop test. Open 3DS Capture Launcher (CIA), press X. It goes back
+     to the HOME Menu. Then start it again with A.
+If 2-5 all pass, the freeze is fixed. Optional, to PROVE the cause
+(each needs an SD swap, and go back to 15 afterwards):
+  6  config 34 (legacy_appinit=on) + test 3. Expected to FREEZE.
+  7  config 35 (heap_greedy=on) + test 3. Expected not to freeze.
+If 3 or 4 still freeze, send the logs and say which; the older A-I
+tests (configs 17, 18, 33, 00) are still on the card if needed.
 
 
 The steps
@@ -124,6 +135,9 @@ The steps
 17  17-fb-bit31-poll-relax.txt  (default build)   freeze hunt test F
 18  18-fb-bit31-no-heartbeat.txt  (default build) freeze hunt test G
 33  33-ext-workers-core1.txt  (-ext build)        freeze hunt test H
+34  34-fb-bit31-legacy-appinit.txt  (default build)  freeze-fix test 6
+    (diagnostic: expected to freeze -- go back to 15 after)
+35  35-fb-bit31-heap-greedy.txt  (default build)     freeze-fix test 7
 
     During 10-18 also note: any ghosting/stale image, game slowdown,
     and the STATS lines (enc_ms_avg, peak1s_pct, fb_frames,
