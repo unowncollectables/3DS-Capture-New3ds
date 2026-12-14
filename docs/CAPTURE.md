@@ -214,3 +214,31 @@ Copy exactly one of them to `/luma/sysmodules/00040130000CAA02.cxi`.
 stream-ext.rsf ever differs from stream.rsf by more than those lines.
 The -ext CXI has not been through the §0 audit; it is for Nate's own
 console.
+
+## Hardware round 1 (2026-12-14): freeze on leaving the Homebrew Launcher
+
+First real-hardware run (New 3DS, Luma, Rosalina 2.4.3, step 10
+config): real capture worked (top RGB565 then 3D BGR8, ~10 fps), then
+the console hard-froze (no exception screen) when the Homebrew
+Launcher exited to the HOME Menu. The log ended on a normal STATS line.
+
+What a freeze with no exception screen points at: an ARM11 bus stall
+(touching GPU registers while the GPU is held in reset, or reading a
+physical address nothing answers), not a data abort. Changes:
+
+- Always on (they only skip or delay reads):
+  - `fbconv_validate()`: zero / all-ones registers, bad format, stride,
+    alignment, and `stride*rows` wholly inside VRAM or FCRAM, before the
+    pixel pointer exists.
+  - Backoff: a failed latch means no register or pixel access on that
+    screen for 250 ms, doubling to 2 s.
+  - Settle: a format/stride change (app exit, HOME Menu, 2D/3D) waits
+    300 ms and must still be there before pixels are read.
+  - Per-slice revalidation of the format/stride registers; a change
+    abandons the rest of the frame.
+  - `3DSCAP CAPTURE change ...` lines (one per screen per second, with a
+    suppressed count) and a 100 ms log flush, so the next freeze leaves
+    a trail.
+- Off by default: `fb_gpu_guard=on` (read PDN_GPU_CNT, PA 0x10141200, and
+  skip while bit 0 says the GPU is in reset), `encode_prio=low`
+  (encoder at 0x3E, below the game). Config example 15 turns both on.

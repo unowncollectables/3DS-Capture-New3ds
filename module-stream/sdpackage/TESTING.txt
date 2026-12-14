@@ -57,6 +57,9 @@ The steps
     If you see the test pattern instead: send the log, the line with
     state=FALLBACK reason=... says why. If the module crashed, the log
     ends at "CAPTURE try=first-read".
+    Leaving an app froze the console with this config in the first
+    hardware run. This build adds read checks, but do the exit test
+    on step 15 first.
 
 11  11-fb-bit31-both-screens.txt  (default build)
     Expect: both real screens. Check colours look right (no red/blue
@@ -78,7 +81,21 @@ The steps
     than step 10, and compare the STATS field fb_flips_mid (lower is
     better). Log: CAPTURE init ... snapshot=on
 
-    During 10-14 also note: any ghosting/stale image, game slowdown,
+15  15-fb-bit31-hardened.txt  (default build)
+    Freeze hunt. Same picture as step 10. While streaming, EXIT the
+    Homebrew Launcher (or close a game) back to the HOME Menu -- that
+    froze the console in the first hardware run. Expect: the viewer
+    shows the colour bars for a moment, then the HOME Menu. Log:
+    CONFIG2 fb_gpu_guard=on encode_prio=low, CAPTURE init ...
+    gpu_guard=on pdn_gpu=0x..., then CAPTURE change ... lines around
+    the exit. If it still freezes, keep the log (it is now written
+    every 0.1 s) and send it.
+
+16  16-fb-bit31-fast.txt  (default build)
+    Speed A/B vs step 15: compare enc_ms_avg and the rung in STATS,
+    and whether the picture looks worse.
+
+    During 10-16 also note: any ghosting/stale image, game slowdown,
     and the STATS lines (enc_ms_avg, peak1s_pct, fb_frames,
     pattern_frames).
 

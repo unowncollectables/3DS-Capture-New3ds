@@ -1,0 +1,12 @@
+# Freeze hunt (hardware round 1): step 10 plus the two new guards that
+# are off by default. fb_gpu_guard=on checks the GPU's power/reset
+# register before every GPU register read and skips frames while the
+# GPU is held in reset (an app exiting, HOME Menu taking over).
+# encode_prio=low runs the encoder below the game's priority so it can
+# never starve the foreground. Test: stream, then EXIT the Homebrew
+# Launcher (or close a game) back to the HOME Menu.
+capture_source=fb
+fb_method=bit31
+screens=top
+fb_gpu_guard=on
+encode_prio=low

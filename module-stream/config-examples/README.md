@@ -13,6 +13,8 @@ the module streams the synthetic test pattern exactly as before.
 | `12-fb-bit31-right-eye.txt` | `3dscapture.cxi` | 3D right eye on the top screen |
 | `13-fb-bit31-rosalina-select.txt` | `3dscapture.cxi` | only if 12/10 tear or show the wrong buffer |
 | `14-fb-bit31-snapshot.txt` | `3dscapture.cxi` | tearing A/B: half-res frames read in one burst (`fb_snapshot=on`) |
+| `15-fb-bit31-hardened.txt` | `3dscapture.cxi` | freeze hunt: GPU power guard + low encoder priority, then exit an app to HOME |
+| `16-fb-bit31-fast.txt` | `3dscapture.cxi` | speed A/B: fast DCT, burst reads, encoder reuse, 40 % CPU budget |
 | `20-ext-fb-vram.txt` | `3dscapture-ext.cxi` | pixels through the read-only VRAM window |
 | `21-ext-fb-gsp.txt` | `3dscapture-ext.cxi` | addresses from gsp::Gpu instead of registers |
 | `22-ext-fb-vram-cacheflush.txt` | `3dscapture-ext.cxi` | only if 20 ghosts: flush the cached VRAM view first (`fb_cache=flush`) |
@@ -22,3 +24,24 @@ the module streams the synthetic test pattern exactly as before.
 
 `tools/run_all_selftests.py` checks that every key here is one the
 module actually parses.
+
+## Hardware round 1 keys (all default off / unchanged)
+
+| Key | Values | What it does |
+|---|---|---|
+| `fb_gpu_guard` | `off` (default) / `on` | skip GPU register reads while PDN_GPU_CNT says the GPU is in reset |
+| `encode_prio` | `normal` (default, 0x2C) / `low` (0x3E) | encoder thread priority vs the game (0x30) |
+| `jpeg_fast` | `off` (default) / `on` | libjpeg JDCT_IFAST forward DCT |
+| `fb_burst` | `off` (default) / `on` | 8-word burst framebuffer reads (same bytes) |
+| `cpu_budget_pct` | 10..80, default 25 | the governor's CPU budget; thresholds scale (down > 1.6x, soft > 1x, climb at <= 0.6x) |
+
+Always on (they only skip or delay reads, never add new ones): every
+latched address/format/stride is checked to fit wholly inside VRAM or
+FCRAM before a pixel is read; a failed read backs off 250 ms doubling
+to 2 s; a format/stride change waits 300 ms to settle; each slice
+re-checks the format/stride registers and abandons the frame if they
+changed; and the log is flushed every 100 ms.
+
+Note on `ladder_variant=pinned` (shown as `ladder=pinned` in the
+CONFIG line): it picks the rung TABLE (PROTOCOL's R0..R5). It never
+locks the rung; the governor always moves along the table with load.

@@ -1,0 +1,15 @@
+# Speed A/B (hardware round 1): step 15 plus every cheap encoder win.
+# jpeg_fast=on uses the faster (slightly less exact) DCT, fb_burst=on
+# reads the framebuffer in 32-byte bursts, encoder_reuse=on keeps one
+# JPEG encoder instead of making a new one per frame, and
+# cpu_budget_pct=40 lets the stream use more CPU before it slows down
+# (and climb back up sooner). Compare enc_ms_avg and rung with step 15.
+capture_source=fb
+fb_method=bit31
+screens=top
+fb_gpu_guard=on
+encode_prio=low
+jpeg_fast=on
+fb_burst=on
+encoder_reuse=on
+cpu_budget_pct=40
