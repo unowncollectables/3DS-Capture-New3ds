@@ -18,6 +18,7 @@
 #include "fbsrc.h"
 #include "capture.h"
 #include "fbconv.h"
+#include "sysinit.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -242,6 +243,7 @@ static void config_defaults(struct Config *c) {
     c->fb_burst = 0; c->cpu_budget_pct = 25;
     c->heartbeat = 1; c->poll_relax = 0; c->worker_core = -2;
     c->bottom_floor_fps = 0;
+    c->legacy_appinit = 0; c->heap_greedy = 0;
 }
 
 static void config_load(struct Config *c) {
@@ -423,6 +425,14 @@ static void config_load(struct Config *c) {
             if (parse_int_strict(val, &v) && v >= 0 && v <= 10)
                 c->bottom_floor_fps = (int)v;
             else warnf(lineno, "bottom_floor_fps", "bad-value");
+        } else if (!strcasecmp(key, "legacy_appinit")) {
+            if (!strcasecmp(val, "off")) c->legacy_appinit = 0;
+            else if (!strcasecmp(val, "on")) c->legacy_appinit = 1;
+            else warnf(lineno, "legacy_appinit", "bad-value");
+        } else if (!strcasecmp(key, "heap_greedy")) {
+            if (!strcasecmp(val, "off")) c->heap_greedy = 0;
+            else if (!strcasecmp(val, "on")) c->heap_greedy = 1;
+            else warnf(lineno, "heap_greedy", "bad-value");
         } else {
             warnf(lineno, key, "unknown-key");
         }
@@ -680,6 +690,32 @@ int main(void) {
           g.cfg.bottom_floor_fps);
     for (int i = 0; i < warn_count; i++) slogf("%s", warn_lines[i]);
 
+    /* Start-up the sysmodule way (sysinit.c): no APT, no HID, a fixed
+     * heap instead of every free byte of the shared BASE budget. */
+    slogf("3DSCAP SYSINIT appinit=srv,fs,sdmc apt=off hid=off heap=%lu linear=%lu commit_free_at_start=%lu commit_free_now=%lu reslimit=%s legacy_appinit=%s heap_greedy=%s",
+          (unsigned long)g_sysinit.heap_size, (unsigned long)g_sysinit.linear_size,
+          (unsigned long)g_sysinit.commit_free_at_start,
+          (unsigned long)sysinit_commit_free(),
+          g_sysinit.reslimit_ok ? "ok" : "unknown",
+          g.cfg.legacy_appinit ? "on" : "off", g.cfg.heap_greedy ? "on" : "off");
+    if (g.cfg.legacy_appinit) {
+        /* Diagnostic (default off): the old libctru __appInit's APT and
+         * HID sign-up, to confirm on hardware it is what froze HOME. */
+        Result apt_rc = 0, hid_rc = 0;
+        log_flush();
+        sysinit_legacy_appinit(&apt_rc, &hid_rc);
+        slogf("3DSCAP SYSINIT legacy_appinit=on apt=0x%08lX hid=0x%08lX",
+              (unsigned long)apt_rc, (unsigned long)hid_rc);
+    }
+    if (g.cfg.heap_greedy) {
+        /* Diagnostic (default off): the old libctru heap footprint. */
+        u32 grabbed = 0;
+        Result hr = sysinit_heap_greedy(&grabbed);
+        slogf("3DSCAP SYSINIT heap_greedy=on grabbed=%lu code=0x%08lX commit_free_now=%lu",
+              (unsigned long)grabbed, (unsigned long)hr,
+              (unsigned long)sysinit_commit_free());
+    }
+
     /* Static arena: requested == allocated by construction. Total is
      * accounted in STREAM-IMPL.md (PROTOCOL SS3.3 arena + stacks +
      * soc context = 1,170,432 B, under the 1,572,864 B ceiling). */
@@ -819,6 +855,9 @@ int main(void) {
     if (g.net_listening)
         slogf("3DSCAP NET state=LISTENING port=%d discovery_port=39734 discovery=%s",
               g.cfg.port, g.cfg.discovery_on ? "on" : "off");
+    slogf("3DSCAP SYSINIT heap_used=%lu heap=%lu commit_free_now=%lu",
+          (unsigned long)sysinit_heap_used(), (unsigned long)g_sysinit.heap_size,
+          (unsigned long)sysinit_commit_free());
     if (g.cfg.sleep_pause &&
         !threadCreate(sleep_watch_thread, NULL, 4096, base_prio + 4, -2, true))
         slogf("3DSCAP SLEEP watch=off reason=thread-create");
@@ -899,7 +938,7 @@ int main(void) {
             uint32_t fbf = 0, patf = 0, skipped = 0, mid = 0;
             capture_counters(&fbf, &patf);
             capture_guard_counters(&skipped, &mid);
-            slogf("3DSCAP STATS window_s=5 busy_ms=%llu util_pct=%llu enc_ms_avg=%lu frames_ok=%lu frames_dropped=%lu rung=%d/%d/%s log_dropped=%lu log_lost_bytes=%lu log_write_failed=%d peak1s_pct=%lu fb_frames=%lu pattern_frames=%lu paused=%d fb_flips_mid=%lu fb_skipped=%lu fb_mid_aborts=%lu rung_label=%s",
+            slogf("3DSCAP STATS window_s=5 busy_ms=%llu util_pct=%llu enc_ms_avg=%lu frames_ok=%lu frames_dropped=%lu rung=%d/%d/%s log_dropped=%lu log_lost_bytes=%lu log_write_failed=%d peak1s_pct=%lu fb_frames=%lu pattern_frames=%lu paused=%d fb_flips_mid=%lu fb_skipped=%lu fb_mid_aborts=%lu rung_label=%s heap_used=%lu",
                   (unsigned long long)(busy / TICKS_PER_MS),
                   (unsigned long long)((busy / TICKS_PER_MS) * 100 / 5000),
                   (unsigned long)enc_ms_avg,
@@ -913,7 +952,8 @@ int main(void) {
                   (unsigned long)fbf, (unsigned long)patf, g.paused ? 1 : 0,
                   (unsigned long)capture_flips_mid(),
                   (unsigned long)skipped, (unsigned long)mid,
-                  gov_label(g.gov.rung));
+                  gov_label(g.gov.rung),
+                  (unsigned long)sysinit_heap_used());
             log_flush();
         }
         if (g.shutdown_req) {

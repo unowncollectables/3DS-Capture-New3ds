@@ -65,6 +65,12 @@ struct Config {
     int bottom_floor_fps;/* bottom_floor_fps=0..10, default 0 (PROTOCOL:
                           * no bottom frames at R4/R5); with screens=both
                           * the bottom never drops below this rate */
+    /* Hardware round 3 (freeze fix in sysinit.c is the default; these
+     * put one old start-up behaviour back each, diagnostics only): */
+    int legacy_appinit;  /* legacy_appinit=on: aptInit+hidInit like the
+                          * old libctru __appInit (APT as an "app") */
+    int heap_greedy;     /* heap_greedy=on: grab all free commit like the
+                          * old libctru __system_allocateHeaps */
     int source_sd;       /* 1 if config.txt was read */
 };
 

@@ -58,6 +58,9 @@ AccessControlInfo:
     ExitProcess: 3
     ExitThread: 9
     GetProcessId: 53
+    GetResourceLimit: 56
+    GetResourceLimitLimitValues: 57
+    GetResourceLimitCurrentValues: 58
     GetSystemInfo: 42
     GetSystemTick: 40
     GetThreadId: 55
