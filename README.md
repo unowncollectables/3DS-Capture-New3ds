@@ -74,6 +74,9 @@ python tools/console_simulator2.py                  # fake console on 127.0.0.1:
 python spike2-full/pc_viewer.py 127.0.0.1           # live viewer against the simulator
 python spike2-full/pc_viewer.py --probe 192.168.x.y # discovery probe against a real console
 python tools/verify_package.py --selftest           # package safety verifier self-test
+python tools/verify_package2.py --selftest          # hardened verifier (v2) self-test
+python tools/parse_capture_log.py --selftest        # capture-log parser self-test
+python tools/session_triage.py --help               # one-session triage (needs the two above)
 ```
 
 The viewer needs Pillow and Tk (Tk ships with the python.org installer;

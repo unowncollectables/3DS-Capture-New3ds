@@ -10,6 +10,8 @@ so this repository is self-contained for the streaming work:
   manual; no broadcast dependency)
 - `wfastdecode.py` — the fast JPEG decode path
 - `wvideo.py` — video/screenshot helpers
+- `wsession.py` — session layer over discovery: identity-gated
+  persistence, bounded auto-reconnect, target pin (used by `wcapture`)
 - `TAB.md` — the Capture tab's design and verification record
 
 These modules import the rest of the Witness app (`wcore`, `wtheme`,
