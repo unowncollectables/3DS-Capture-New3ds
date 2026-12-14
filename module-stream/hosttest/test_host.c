@@ -301,6 +301,17 @@ static void test_governor_recovery(void) {
     CHECK(s.cpu_budget_pct == 80, "budget clamps high");
 }
 
+static void test_bottom_fps(void) {
+    /* Nate's step 15: screens=both sat at R5, whose bottom rate is 0
+     * by PROTOCOL, so Witness never got a bottom frame. */
+    const struct Rung *r5 = &RUNGS[5], *r2 = &RUNGS[2];
+    CHECK(gov_bottom_fps_for(r5, 2, 0) == 0, "R5 both: no bottom by default (PROTOCOL)");
+    CHECK(gov_bottom_fps_for(r5, 2, 2) == 2, "bottom_floor_fps=2 keeps the bottom at R5");
+    CHECK(gov_bottom_fps_for(r2, 2, 2) == 5, "floor never lowers a rung's own rate");
+    CHECK(gov_bottom_fps_for(r5, 0, 2) == 0, "screens=top: never a bottom frame");
+    CHECK(gov_bottom_fps_for(r5, 1, 0) == 10, "screens=bottom takes the top rate");
+}
+
 static void test_jpeg_fast(void) {
     JsliceEnc *e = jslice_open_opts(400, 240, 75, staging, sizeof staging, 0, 1);
     size_t n1 = 0, n2 = 0;
@@ -345,6 +356,7 @@ int main(int argc, char **argv) {
     test_governor();
     test_governor_recovery();
     test_jpeg_fast();
+    test_bottom_fps();
     test_fb(&checks, &fails);
     if (bench) { bench_synth(); bench_jpeg(); bench_jpeg_fast(); bench_fb(); }
     printf("%s: %d checks, %d failed\n", fails ? "HOSTTEST FAIL" : "HOSTTEST PASS", checks, fails);

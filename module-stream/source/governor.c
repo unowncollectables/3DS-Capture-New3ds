@@ -134,6 +134,12 @@ void gov_set_cpu_budget(struct GovState *s, int pct) {
     s->cpu_clean = s->cpu_soft * 0.6;
 }
 
+int gov_bottom_fps_for(const struct Rung *r, int screens, int floor_fps) {
+    if (screens == 0) return 0;
+    if (screens == 1) return r->top_fps;
+    return r->bottom_fps < floor_fps ? floor_fps : r->bottom_fps;
+}
+
 void gov_state_init(struct GovState *s, int fps_cap, int quality_cap) {
     gov_state_init_variant(s, fps_cap, quality_cap, LADDER_PINNED);
 }

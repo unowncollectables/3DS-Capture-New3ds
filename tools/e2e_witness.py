@@ -33,7 +33,7 @@ def free_port(kind=socket.SOCK_STREAM):
     return p
 
 
-def run_session(half, frames=60, timeout=25.0):
+def run_session(half, frames=60, timeout=25.0, extra=(), tag=None):
     import wcapture
     port, dport = free_port(), free_port(socket.SOCK_DGRAM)
     cmd = [sys.executable, "-u", os.path.join(HERE, "console_simulator2.py"),
@@ -41,6 +41,7 @@ def run_session(half, frames=60, timeout=25.0):
            "--discovery-port", str(dport), "--frames", str(frames)]
     if half:
         cmd.append("--half-res")
+    cmd += list(extra)
     sim = subprocess.Popen(cmd, stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, text=True)
     errors, states = [], []
@@ -91,7 +92,7 @@ def run_session(half, frames=60, timeout=25.0):
             sim.wait()
         drain.join(timeout=2)
         out = "".join(out_lines)
-    tag = "half" if half else "full"
+    tag = tag or ("half" if half else "full")
     if not (frames_seen[0] and frames_seen[1]):
         errors.append("%s: frames per screen %s" % (tag, frames_seen))
     if snap["corrupt"] or snap["decode_failed"]:
@@ -120,6 +121,13 @@ def main():
         e, s = run_session(half)
         errors += e
         lines.append(s)
+    # Hardware round 2: screens=both at the floor rung R5 (bottom 0 fps
+    # by PROTOCOL) with bottom_floor_fps=2 -- the bottom must still
+    # reach Witness (Nate's step 15 showed no bottom screen).
+    e, s = run_session(False, frames=40, extra=("--rung", "5", "--bottom-fps", "2"),
+                       tag="R5+bottom_floor_fps=2")
+    errors += e
+    lines.append(s)
     for e in errors:
         print("FAIL " + e)
     print("%s e2e witness<-simulator: %s"

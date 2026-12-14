@@ -122,6 +122,13 @@ const struct Rung *gov_current(const struct GovState *s);
  * Out-of-range values are clamped. */
 void gov_set_cpu_budget(struct GovState *s, int pct);
 
+/* Bottom-screen frame rate for a rung. screens: 0 top, 1 bottom,
+ * 2 both. Bottom-only takes the rung's top rate (no top stream to
+ * share with). Both: the rung's secondary bottom rate, which PROTOCOL
+ * sets to 0 at R4/R5 -- floor_fps (config bottom_floor_fps, default
+ * 0) keeps the bottom alive there. */
+int gov_bottom_fps_for(const struct Rung *r, int screens, int floor_fps);
+
 /* One 500 ms evaluation tick. Returns 1 and fills *ev when the rung
  * changed, else 0. At most one rung per tick (SS5.3). */
 int  gov_state_tick(struct GovState *s, const struct GovInputs *in,
