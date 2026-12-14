@@ -162,7 +162,7 @@ void network_thread(void *arg) {
     Result rc = -1;
     while (!g.shutdown_req && !g.inert) {
         HB(HB_NET, HBS_NET_SOCINIT);
-        rc = socInit((u32 *)soc_ctx, SOC_CTX_BYTES);
+        rc = socInit((u32 *)soc_ctx, (u32)g.cfg.soc_buffer_kb * 1024u);
         if (R_SUCCEEDED(rc)) break;
         svcSleepThread((uint64_t)backoff_ms * 1000000ULL);
         backoff_ms = backoff_ms < 2000 ? 2000 : backoff_ms < 5000 ? 5000 : 15000;
@@ -325,8 +325,10 @@ void network_thread(void *arg) {
             uint32_t len = ring_pop_packet(tx_buf, &enq_tick);
             if (len) {
                 HB(HB_NET, HBS_NET_SEND);
-                /* Send with a 250 ms deadline (SS1.4/SS5.4). */
-                int failed = send_all(client, tx_buf, len, 250) != 0;
+                /* Send with a 250 ms deadline (SS1.4/SS5.4); the
+                 * send_timeout_ms key (default 250) can widen it. */
+                int failed = send_all(client, tx_buf, len,
+                                      (uint32_t)g.cfg.send_timeout_ms) != 0;
                 if (!failed) {
                     /* Real send-queue metric for the governor: time
                      * this packet spent from ring enqueue to fully

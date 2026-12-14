@@ -33,7 +33,7 @@
  *     ResourceLimitCategory Other, MemoryType Base) it is the SHARED
  *     budget of every BASE-region system process. Every sysmodule or
  *     applet that allocates after us (the HOME Menu transition does)
- *     finds nothing left. Fix: a fixed, small heap (the module's big
+ *     finds nothing left. Fix: a fixed, small heap (384 KiB) (the module's big
  *     buffers are static .bss; malloc only serves libjpeg's pools,
  *     thread stacks and FILE objects).
  *
@@ -44,8 +44,8 @@
 #include "sysinit.h"
 #include <malloc.h>
 
-#define SYSINIT_HEAP_WANT    0x100000u  /* 1 MiB malloc heap */
-#define SYSINIT_HEAP_MIN     0x40000u   /* below this, take what fits */
+#define SYSINIT_HEAP_WANT    0x60000u   /* 384 KiB malloc heap (peak use seen: ~92 KiB incl. thread stacks) */
+#define SYSINIT_HEAP_MIN     0x30000u   /* below this, take what fits */
 #define SYSINIT_LINEAR_WANT  0x10000u   /* 64 KiB: nothing uses linearAlloc */
 
 extern char *fake_heap_start;

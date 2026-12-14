@@ -20,7 +20,7 @@
 #define SEND_RING_BYTES     262144u
 #define LOG_RING_BYTES      16384u
 #define MAX_PAYLOAD         163840u
-#define SOC_CTX_BYTES       0x80000u  /* soc:U context, service-owned */
+#define SOC_CTX_BYTES       0x40000u  /* soc:U context, service-owned: static MAX (256 KiB; was 512 KiB) */
 
 /* ---- config (ARCHITECTURE SS5 keys/defaults) ---- */
 struct Config {
@@ -71,6 +71,12 @@ struct Config {
                           * old libctru __appInit (APT as an "app") */
     int heap_greedy;     /* heap_greedy=on: grab all free commit like the
                           * old libctru __system_allocateHeaps */
+    /* Hardware round 4 (Black 2 would not load; Witness bottom stall): */
+    int soc_buffer_kb;   /* soc_buffer_kb=64..256, default 256 (was 512) */
+    int send_timeout_ms; /* send_timeout_ms=100..3000, default 250 (PROTOCOL 5.4) */
+    int transition_quiet_ms; /* transition_quiet_ms=0..5000, default 0 (off):
+                          * a screen change on either screen holds BOTH
+                          * screens (no register or pixel reads) this long */
     int source_sd;       /* 1 if config.txt was read */
 };
 
@@ -155,6 +161,7 @@ struct Shared {
     uint64_t stats_busy_ticks;       /* busy ticks since the last STATS */
     uint32_t stats_peak_permille;    /* max trailing-1s cpu_frac x1000 */
     uint32_t frames_ok, frames_dropped;
+    uint32_t frames_screen[2];      /* sent frames per screen (STATS top_ok/bot_ok) */
     uint32_t queue_drops_total, aborts_total;
     uint32_t queue_drops_win, aborts_win;   /* trailing-1s, supervisor-kept */
     uint32_t enc_ms_sum, enc_frames;        /* encode-time telemetry */
