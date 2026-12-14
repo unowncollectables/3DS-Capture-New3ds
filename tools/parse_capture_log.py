@@ -78,8 +78,15 @@ RE_FBREAD = re.compile(
     r" checksum=(0x[0-9A-Fa-f]+) nonzero_bytes=(\d+)")
 RE_SELFTEST = re.compile(r"3DSCAP SELFTEST result=(\S+)(?: reason=(\S+))?")
 RE_NET = re.compile(r"3DSCAP NET state=(\S+)(?:\s+(.*))?$")
+# Discovery responder answer (module-stream net.c disc_log, also in the
+# staged Package #6 binary). Not a state change: kept apart so the
+# connect/gone counts stay exact.
+RE_NET_DISC = re.compile(r"3DSCAP NET discovery probe answered src=(\S+)")
 RE_LADDER = re.compile(
-    r"3DSCAP LADDER from=R(\d+) to=R(\d+) reason=(\S+) class=(\S+)")
+    r"3DSCAP LADDER from=R(\d+(?:'|-full)?) to=R(\d+(?:'|-full)?)"
+    r" reason=(\S+) class=(\S+)")
+# (Labels: R0..R5 on the pinned ladder; the half-res variants add R5',
+# R6', R7' and halfres_b's R5-full -- main.c gov_label().)
 RE_STATS = re.compile(
     r"3DSCAP STATS window_s=(\d+) busy_ms=(\d+) util_pct=(\d+)"
     r" enc_ms_avg=(\d+) frames_ok=(\d+) frames_dropped=(\d+)"
@@ -464,7 +471,7 @@ def parse(text):
     out = {
         "boot": None, "config": None, "config_warns": [], "mem": None,
         "services": [], "fb": [], "fb_reads": [], "selftests": [],
-        "net_events": [], "ladder": [], "stats": [], "health": [],
+        "net_events": [], "discovery_answers": [], "ladder": [], "stats": [], "health": [],
         "unparsed_3dscap": [], "total_lines": 0,
         "probe_verdict": None, "fb_sanity": None, "querymem": [],
         "gx_transfers": [], "liveness": [], "direct_read": None,
@@ -669,6 +676,11 @@ def parse(text):
             out["health"].append({"worker": m.group(1),
                                   "state": m.group(2),
                                   "action": m.group(3), "line": lineno})
+            continue
+        m = RE_NET_DISC.search(line)
+        if m:
+            out["discovery_answers"].append({"src": m.group(1),
+                                             "line": lineno})
             continue
         m = RE_NET.search(line)
         if m:
@@ -1032,6 +1044,7 @@ SELFTEST_LOG = """\
 3DSCAP NET state=WAIT_SOC t_soc_ready=1200
 3DSCAP NET state=LISTENING port=39733 discovery_port=39734 discovery=on
 3DSCAP SELFTEST result=DEGRADED reason=synthetic-capture
+3DSCAP NET discovery probe answered src=192.168.1.50
 3DSCAP NET state=CLIENT_CONNECTED client=192.168.1.50
 3DSCAP STATS window_s=5 busy_ms=500 util_pct=10 enc_ms_avg=12 frames_ok=100 frames_dropped=2 rung=20/70/both
 3DSCAP LADDER from=R2 to=R1 reason=recovery class=soft
@@ -1154,6 +1167,11 @@ def selftest():
          and p["ladder"][0]["to"] == "R1"),
         ("verdict FAIL (max 0.30 > 0.25)", s["cpu_frac"]["verdict"] == "FAIL"),
         ("windows_over = 1", s["cpu_frac"]["windows_over_target"] == 1),
+        ("1 discovery answer kept apart from net events",
+         len(p["discovery_answers"]) == 1),
+        ("half-res ladder labels parse",
+         parse("3DSCAP LADDER from=R5-full to=R6' reason=cpu-hard "
+               "class=hard\n")["ladder"][0]["to"] == "R6'"),
         ("1 connect / 1 gone", s["client_connects"] == 1
          and s["client_gones"] == 1),
         ("no unparsed", len(p["unparsed_3dscap"]) == 0),
