@@ -18,6 +18,7 @@ make "$@"
 case " $* " in
 	*" clean "*) ;;
 	*) python3 check_rsf_diff.py
+	   python3 check_thread_prios.py
 	   python3 verify_cxi.py 3dscapture.cxi --expect-program-id 00040130000caa02
 	   python3 verify_cxi.py 3dscapture-ext.cxi --expect-program-id 00040130000caa02
 	   python3 check_cxi_svcs.py ;;

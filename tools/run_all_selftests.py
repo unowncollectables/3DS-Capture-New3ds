@@ -81,6 +81,8 @@ def steps(console):
         ["make", "-s", "-C", "module-stream/hosttest", "test"], needs=host)
     add("stream-ext.rsf == stream.rsf + opt-in grants",
         [PY, "module-stream/check_rsf_diff.py"])
+    add("every thread priority allowed by the exheader Priority",
+        [PY, "module-stream/check_thread_prios.py"])
     add("config-examples use real config keys",
         [PY, "module-stream/check_config_examples.py"])
     add("parse_capture_log --selftest",
