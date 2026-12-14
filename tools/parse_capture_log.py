@@ -68,6 +68,11 @@ RE_BOOT = re.compile(r"3DSCAP BOOT build=(\S+) proto=(\S+) log=(\S+)")
 RE_CONFIG = re.compile(
     r"3DSCAP CONFIG source=(\S+) port=(\d+) fps_cap=(\d+) quality=(\d+)"
     r" screens=(\S+) discovery=(\S+)")
+# Hardware rounds 1-2 (2026-12-14): extra config line, heartbeat,
+# srv notifications. CAPTURE change lines are CAPTURE kv events.
+RE_CONFIG2 = re.compile(r"3DSCAP CONFIG2 (.*)$")
+RE_HB = re.compile(r"3DSCAP HB (.*)$")
+RE_SRV = re.compile(r"3DSCAP SRV notification id=(0x[0-9A-Fa-f]+)")
 RE_WARN = re.compile(r"3DSCAP CONFIG warn line=(\d+) key=(\S+) reason=(\S+)")
 RE_MEM = re.compile(
     r"3DSCAP MEM requested=(\d+) allocated=(\d+) result=(\S+) failed_row=(\S+)")
@@ -493,12 +498,28 @@ def parse(text):
         "paths": [], "probe2_tries": [], "probe2_fingerprint": None,
         "probe2_backdoor": None,
         "capture_events": [], "sleep_events": [], "core_events": [],
+        "config2": None, "hb_count": 0, "hb_last": [], "srv_notifications": [],
+        "last_line": None,
     }
     prev_ok = prev_drop = 0
     for lineno, raw in enumerate(text.splitlines(), 1):
         out["total_lines"] += 1
         line = raw.strip()
-        if "3DSCAP" not in line:
+        if "3DSCAP" not in line:             continue
+        out["last_line"] = {"line": lineno, "text": line}
+        m = RE_HB.search(line)
+        if m:
+            kv = dict(re.findall(r"(\w+)=(\S+)", m.group(1)))
+            out["hb_count"] += 1
+            out["hb_last"] = (out["hb_last"] + [{"line": lineno, "kv": kv}])[-2:]
+            continue
+        m = RE_CONFIG2.search(line)
+        if m:
+            out["config2"] = dict(re.findall(r"(\w+)=(\S+)", m.group(1)))
+            continue
+        m = RE_SRV.search(line)
+        if m:
+            out["srv_notifications"].append({"id": m.group(1), "line": lineno})
             continue
         m = RE_BOOT.search(line)
         if m:
@@ -905,6 +926,47 @@ def summarise(p):
     return s
 
 
+HB_WORDS = {
+    "cap": ("capture timer", {"pace": "pacing frames", "dispatch": "handing a frame to the encoder",
+                              "noclient": "idle (no viewer connected)", "paused": "paused (lid shut)",
+                              "idle": "stopped"}),
+    "enc": ("encoder", {"wait": "waiting for the next frame", "open": "starting a frame",
+                        "read": "READING THE SCREEN", "jpeg": "compressing", "finish": "finishing a frame",
+                        "queue": "queueing a frame to send", "exit": "stopped"}),
+    "net": ("network", {"socinit": "waiting for Wi-Fi", "probe": "answering discovery",
+                        "accept": "waiting for a viewer", "recv": "checking the viewer",
+                        "send": "SENDING a frame", "idle": "idle between frames",
+                        "shutdown": "shutting down", "exit": "stopped"}),
+    "srv": ("stop-watcher", {"wait": "waiting for a stop request", "got": "handling a notification"}),
+}
+
+
+def heartbeat_summary(p):
+    """Plain read of the last HB lines: where each thread was."""
+    last = p.get("hb_last") or []
+    if not last:
+        return []
+    kv = last[-1]["kv"]
+    out = ["Heartbeat: %d line(s); the last one was %.1f s after start-up%s."
+           % (p["hb_count"], int(kv.get("t", "0")) / 1000.0,
+              " and is the last line in the log" if p.get("last_line")
+              and p["last_line"]["line"] == last[-1]["line"] else "")]
+    prev = last[0]["kv"] if len(last) > 1 else None
+    for key, (name, words) in HB_WORDS.items():
+        v = kv.get(key)
+        if not v or "/" not in v:
+            continue
+        stage, count = v.split("/", 1)
+        moving = ""
+        if prev and prev.get(key, "").split("/")[-1] == count:
+            moving = " (not moving since the line before)"
+        out.append("  %s: %s%s." % (name.capitalize(), words.get(stage, stage), moving))
+    out.append("  Viewer connected: %s. If the 3DS froze, it froze within "
+               "about a quarter of a second after this." %
+               ("yes" if kv.get("client") == "1" else "no"))
+    return out
+
+
 def plain_summary(p, s):
     """A short plain-English read of a parsed capture.log, for the
     Witness 3DS Capture screen (one sentence per line, no jargon).
@@ -939,6 +1001,26 @@ def plain_summary(p, s):
                                              st["result"].lower())
         out.append("The module's own start-up check %s%s."
                    % (word, " (%s)" % st["reason"] if st["reason"] else ""))
+    c2 = p.get("config2")
+    if c2:
+        defaults = {"fb_gpu_guard": "off", "encode_prio": "normal",
+                    "jpeg_fast": "off", "fb_burst": "off",
+                    "cpu_budget_pct": "25", "heartbeat": "on",
+                    "poll_relax": "off", "worker_core": "-2",
+                    "bottom_floor_fps": "0"}
+        changed = ["%s=%s" % (k, v) for k, v in c2.items()
+                   if k in defaults and defaults[k] != v]
+        out.append("Extra test settings: %s." % (", ".join(changed)
+                   if changed else "none (all at their defaults)"))
+    changes = [ev["kv"] for ev in p["capture_events"]
+               if ev["text"].startswith("3DSCAP CAPTURE change")]
+    if changes:
+        last = changes[-1]
+        out.append("The screen layout changed %d time(s) while capturing "
+                   "(last: %s screen, %s, format %s, stride %s)."
+                   % (len(changes), last.get("screen", "?"),
+                      last.get("kind", "?"), last.get("fmt", "?"),
+                      last.get("stride", "?")))
     for ev in p["capture_events"]:
         kv = ev["kv"]
         if kv.get("state") == "LIVE":
@@ -974,6 +1056,11 @@ def plain_summary(p, s):
     if s["health_events"]:
         out.append("WARNING: %d worker(s) got stuck and had to be "
                    "restarted." % s["health_events"])
+    for n in p.get("srv_notifications", []):
+        out.append("The system sent the module notification %s%s."
+                   % (n["id"], " (a request to stop)" if n["id"].lower()
+                      in ("0x100",) else ""))
+    out.extend(heartbeat_summary(p))
     tr = s.get("triage") or {}
     if tr.get("branch"):
         out.append("This is a probe log; its diagnosis code is %s."
@@ -1328,6 +1415,23 @@ def selftest():
         ("plain summary: an empty parse still reads sensibly",
          (lambda t: "No start-up line" in t and "no streaming statistics" in t)
          ("\n".join(plain_summary(parse(""), summarise(parse("")))))),
+        ("round 2: CONFIG2, CAPTURE change, SRV and HB lines read",
+         (lambda q: q["config2"]["heartbeat"] == "on"
+          and q["hb_count"] == 2 and q["srv_notifications"][0]["id"] == "0x100"
+          and not q["unparsed_3dscap"]
+          and (lambda t: "fb_gpu_guard=on" in t and "layout changed 1 time" in t
+               and "READING THE SCREEN (not moving since the line before)" in t
+               and "is the last line in the log" in t
+               and "a request to stop" in t)
+          ("\n".join(plain_summary(q, summarise(q)))))(parse(
+             "3DSCAP BOOT build=stream-1 proto=WCF2 log=on\n"
+             "3DSCAP CONFIG2 fb_gpu_guard=on encode_prio=low jpeg_fast=off fb_burst=off"
+             " cpu_budget_pct=25 ladder_mode=adaptive heartbeat=on poll_relax=off"
+             " worker_core=-2 bottom_floor_fps=2\n"
+             "3DSCAP CAPTURE change screen=top kind=geometry pa=0x18000000 fmt=0x80121 stride=720 suppressed=0\n"
+             "3DSCAP SRV notification id=0x100\n"
+             "3DSCAP HB t=1000 main=9 cap=pace/400 enc=read/77 net=send/900 srv=wait/1 client=1 fb=9 pat=0 rung=R5\n"
+             "3DSCAP HB t=1250 main=11 cap=pace/520 enc=read/77 net=send/960 srv=wait/1 client=1 fb=9 pat=0 rung=R5\n"))),
         ("probe O1 branch", t_o1["branch"] == "O1"),
         ("probe FB SKIPPED reason parsed",
          p_o1["fb"] and p_o1["fb"][0]["reason"] == "no-session"),
