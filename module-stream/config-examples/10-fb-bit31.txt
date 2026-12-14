@@ -1,0 +1,5 @@
+# Real top screen through Luma's physical-memory window. Any frame
+# that can't be read is the test pattern instead (see capture.log).
+capture_source=fb
+fb_method=bit31
+screens=top

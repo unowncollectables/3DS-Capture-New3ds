@@ -1,0 +1,6 @@
+# Turn the 3D slider up in a 3D game: the top stream should be the
+# right eye (slightly shifted vs the left). With 3D off it is the left.
+capture_source=fb
+fb_method=bit31
+capture_eye=right
+screens=top

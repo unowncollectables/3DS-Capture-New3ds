@@ -66,6 +66,8 @@ def steps(console):
         ["make", "-s", "-C", "module-stream/hosttest", "test"], needs=host)
     add("stream-ext.rsf == stream.rsf + opt-in grants",
         [PY, "module-stream/check_rsf_diff.py"])
+    add("config-examples use real config keys",
+        [PY, "module-stream/check_config_examples.py"])
     add("parse_capture_log --selftest",
         [PY, "tools/parse_capture_log.py", "--selftest"])
     add("verify_package --selftest",

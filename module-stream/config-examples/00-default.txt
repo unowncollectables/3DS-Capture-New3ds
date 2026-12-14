@@ -1,0 +1,2 @@
+# Known-safe baseline: synthetic test pattern, top screen.
+screens=top

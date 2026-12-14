@@ -1,0 +1,5 @@
+# Needs 3dscapture-ext.cxi. Addresses from gsp::Gpu
+# ImportDisplayCaptureInfo (no GPU right taken).
+capture_source=fb
+fb_method=gsp
+screens=both

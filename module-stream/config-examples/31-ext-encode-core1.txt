@@ -1,0 +1,7 @@
+# Needs 3dscapture-ext.cxi. Look for CORE thread=encode requested=1
+# ... result=OK, then compare STATS enc_ms/fps and game smoothness
+# against 10-fb-bit31.txt.
+capture_source=fb
+fb_method=auto
+encode_core=1
+screens=top

@@ -1,0 +1,6 @@
+# Only if the top screen tears or lags a frame with 10/12: choose the
+# live buffer from the bottom screen's select register, as Rosalina does.
+capture_source=fb
+fb_method=bit31
+fb_select=bottom
+screens=both

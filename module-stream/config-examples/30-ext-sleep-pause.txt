@@ -1,0 +1,6 @@
+# Needs 3dscapture-ext.cxi. Shut the lid mid-stream: capture.log should
+# show SLEEP state=paused, then state=resumed paused_ms=N on opening.
+capture_source=fb
+fb_method=auto
+sleep_pause=on
+screens=top

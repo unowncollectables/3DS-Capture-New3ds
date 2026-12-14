@@ -1,0 +1,3 @@
+capture_source=fb
+fb_method=bit31
+screens=both

@@ -1,0 +1,6 @@
+# Needs 3dscapture-ext.cxi. Registers via bit31, pixels via the
+# read-only VRAM mapping. Works only for framebuffers in VRAM; others
+# fall back to the pattern with reason=pa-not-vram.
+capture_source=fb
+fb_method=vram
+screens=both

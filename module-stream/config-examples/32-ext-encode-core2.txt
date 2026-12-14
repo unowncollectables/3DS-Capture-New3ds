@@ -1,0 +1,6 @@
+# Needs 3dscapture-ext.cxi on a New 3DS. If the kernel refuses core 2
+# the log says result=FAILED fallback=default (harmless).
+capture_source=fb
+fb_method=auto
+encode_core=2
+screens=top
