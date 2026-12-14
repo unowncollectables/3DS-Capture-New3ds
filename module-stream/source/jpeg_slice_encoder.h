@@ -70,6 +70,15 @@ int jslice_feed(JsliceEnc *enc, const uint8_t *rows, int n_lines);
  * in the staging buffer passed to jslice_open(). */
 int jslice_finish(JsliceEnc *enc, size_t *out_len);
 
+/* Reuse an open encoder for the next frame of the SAME dimensions
+ * (optional fast path, config encoder_reuse=on): aborts whatever state
+ * the previous frame left, points the destination at out_buf, and sets
+ * the quality. The next jslice_feed starts a new image. Output bytes
+ * are identical to a fresh jslice_open (hosttest proves it). On a
+ * non-OK return, close the encoder and open a new one. */
+int jslice_reset(JsliceEnc *enc, int quality,
+                 uint8_t *out_buf, size_t out_cap);
+
 /* Free the encoder (does not free the caller's staging buffer). */
 void jslice_close(JsliceEnc *enc);
 

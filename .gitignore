@@ -22,3 +22,4 @@ discovery-state.json
 capture.log
 # Test-package payloads are assembled and verified locally, not stored.
 *.zip
+module-stream/hosttest/test_host

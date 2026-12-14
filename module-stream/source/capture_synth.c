@@ -12,6 +12,16 @@
  * picture is produced directly as upright RGB888 slices, which is
  * what PROTOCOL.md SS3.1 requires of the capture layer. Draw order
  * (later elements overwrite earlier ones) matches the spikes.
+ *
+ * Performance (review pass): the original evaluated every element
+ * per pixel, including a float division for the box position, so on
+ * a 268 MHz Old-3DS core the synthetic source cost a large share of
+ * what the governor measures as "encode" time. This version computes
+ * the per-frame geometry once and paints each row as clipped spans in
+ * the same draw order. Output is byte-identical to the per-pixel
+ * original for every (screen, slice, seq, half); module-stream/
+ * hosttest compares the two (the original is kept there as the
+ * reference).
  */
 #include "capture.h"
 #include <string.h>
@@ -33,69 +43,106 @@ int capture_slice_lines_h(int slice, int half) {
     return slice == 3 ? 24 : 32;   /* 120 lines: 32, 32, 32, 24 */
 }
 
-struct rgb { uint8_t r, g, b; };
+/* Per-frame geometry, computed once per slice call. */
+struct top_geom { int sx, bx, by; uint32_t seq; };
+struct bot_geom { int sy, bx, by; uint32_t seq; };
 
-static struct rgb top_pixel(int x, int y, uint32_t seq) {
-    static const uint8_t bars[8][3] = {
-        {255,255,255},{255,255,0},{0,255,255},{0,255,0},
-        {255,0,255},{255,0,0},{0,0,255},{0,0,0}};
-    struct rgb c = {0, 0, 0};
-    if (y < 160) { const uint8_t *b = bars[x / 50]; c.r = b[0]; c.g = b[1]; c.b = b[2]; }
-    int sx = (int)(seq % 400);
-    if (x >= sx && x < sx + 6) { c.r = 255; c.g = 255; c.b = 255; }
-    int bx = (int)((seq * 3) % 340);
+static struct top_geom top_geom_for(uint32_t seq) {
+    struct top_geom gm;
+    gm.seq = seq;
+    gm.sx = (int)(seq % 400);
+    gm.bx = (int)((seq * 3) % 340);
+    /* Same expression (and float evaluation) as the per-pixel original. */
     int by = (int)(100 + 60 * ((seq / 60) % 2 ? 1 : -1) * ((seq % 60) / 60.0f));
     if (by < 165) by = 165;
     if (by > 195) by = 195;
-    if (x >= bx && x < bx + 40 && y >= by && y < by + 40) { c.r = 255; c.g = 128; c.b = 0; }
-    if (y >= 215 && y < 231) {
-        for (int i = 0; i < 16; i++) {
-            int cx = 10 + i * 22;
-            if (x >= cx && x < cx + 16) {
-                int bit = (int)((seq >> i) & 1);
-                c.r = bit ? 0 : 60; c.g = bit ? 255 : 60; c.b = bit ? 0 : 60;
-            }
-        }
-    }
-    return c;
+    gm.by = by;
+    return gm;
+}
+static struct bot_geom bot_geom_for(uint32_t seq) {
+    struct bot_geom gm;
+    gm.seq = seq;
+    gm.sy = (int)(seq % 240);
+    gm.bx = (int)((seq * 5) % 260);
+    gm.by = (int)((seq * 2) % 160);
+    return gm;
 }
 
-static struct rgb bottom_pixel(int x, int y, uint32_t seq) {
+/* Paint [x0, x1) of an RGB888 row of width w, clipped. */
+static void span(uint8_t *row, int w, int x0, int x1,
+                 uint8_t r, uint8_t g, uint8_t b) {
+    if (x0 < 0) x0 = 0;
+    if (x1 > w) x1 = w;
+    for (int x = x0; x < x1; x++) {
+        row[x * 3 + 0] = r; row[x * 3 + 1] = g; row[x * 3 + 2] = b;
+    }
+}
+
+static void top_row(uint8_t *row, int y, const struct top_geom *gm) {
+    static const uint8_t bars[8][3] = {
+        {255,255,255},{255,255,0},{0,255,255},{0,255,0},
+        {255,0,255},{255,0,0},{0,0,255},{0,0,0}};
+    const int w = 400;
+    if (y < 160) {
+        for (int i = 0; i < 8; i++)
+            span(row, w, i * 50, i * 50 + 50, bars[i][0], bars[i][1], bars[i][2]);
+    } else {
+        memset(row, 0, (size_t)w * 3);
+    }
+    span(row, w, gm->sx, gm->sx + 6, 255, 255, 255);
+    if (y >= gm->by && y < gm->by + 40)
+        span(row, w, gm->bx, gm->bx + 40, 255, 128, 0);
+    if (y >= 215 && y < 231) {
+        for (int i = 0; i < 16; i++) {
+            int bit = (int)((gm->seq >> i) & 1);
+            int cx = 10 + i * 22;
+            span(row, w, cx, cx + 16, bit ? 0 : 60, bit ? 255 : 60, bit ? 0 : 60);
+        }
+    }
+}
+
+static void bottom_row(uint8_t *row, int y, const struct bot_geom *gm) {
     static const uint8_t stripes[6][3] = {
         {128,0,255},{255,0,128},{0,128,255},
         {0,255,128},{128,255,0},{255,64,0}};
+    const int w = 320;
     const uint8_t *s = stripes[y / 40];
-    struct rgb c = {s[0], s[1], s[2]};
-    int sy = (int)(seq % 240);
-    if (y >= sy && y < sy + 6) { c.r = 255; c.g = 255; c.b = 255; }
-    int bx = (int)((seq * 5) % 260), by = (int)((seq * 2) % 160);
-    if (x >= bx && x < bx + 40 && y >= by && y < by + 40) { c.r = 0; c.g = 200; c.b = 255; }
-    if (x < 4 || x >= 316 || y < 4 || y >= 236) { c.r = 255; c.g = 255; c.b = 0; }
+    span(row, w, 0, w, s[0], s[1], s[2]);
+    if (y >= gm->sy && y < gm->sy + 6) span(row, w, 0, w, 255, 255, 255);
+    if (y >= gm->by && y < gm->by + 40)
+        span(row, w, gm->bx, gm->bx + 40, 0, 200, 255);
+    if (y < 4 || y >= 236) {
+        span(row, w, 0, w, 255, 255, 0);
+    } else {
+        span(row, w, 0, 4, 255, 255, 0);
+        span(row, w, 316, w, 255, 255, 0);
+    }
     if (y >= 218 && y < 232) {
         for (int i = 0; i < 16; i++) {
+            int bit = (int)((gm->seq >> i) & 1);
             int cx = 8 + i * 19;
-            if (x >= cx && x < cx + 14) {
-                int bit = (int)((seq >> i) & 1);
-                c.r = bit ? 255 : 20; c.g = bit ? 0 : 20; c.b = bit ? 200 : 80;
-            }
+            span(row, w, cx, cx + 14, bit ? 255 : 20, bit ? 0 : 20, bit ? 200 : 80);
         }
     }
-    return c;
+}
+
+static void render_row(int screen, int y, const void *gm, uint8_t *row) {
+    if (screen == CAPTURE_SCREEN_BOTTOM)
+        bottom_row(row, y, (const struct bot_geom *)gm);
+    else
+        top_row(row, y, (const struct top_geom *)gm);
 }
 
 void capture_slice(int screen, int slice, uint32_t seq, uint8_t *out) {
+    struct top_geom tg = top_geom_for(seq);
+    struct bot_geom bg = bot_geom_for(seq);
+    const void *gm = screen == CAPTURE_SCREEN_BOTTOM ? (const void *)&bg
+                                                     : (const void *)&tg;
     int w = capture_width(screen);
     int lines = capture_slice_lines(slice);
     int y0 = slice * 32;
-    for (int y = 0; y < lines; y++) {
-        uint8_t *row = out + (size_t)y * (size_t)w * 3;
-        for (int x = 0; x < w; x++) {
-            struct rgb c = (screen == CAPTURE_SCREEN_BOTTOM)
-                               ? bottom_pixel(x, y0 + y, seq)
-                               : top_pixel(x, y0 + y, seq);
-            row[x * 3 + 0] = c.r; row[x * 3 + 1] = c.g; row[x * 3 + 2] = c.b;
-        }
-    }
+    for (int y = 0; y < lines; y++)
+        render_row(screen, y0 + y, gm, out + (size_t)y * (size_t)w * 3);
 }
 
 /* Half-res slice (amendment SS2 fused convert+downsample, factor 2):
@@ -103,34 +150,31 @@ void capture_slice(int screen, int slice, uint32_t seq, uint8_t *out) {
  * over RGB888 values with truncating division (acc / 4 per channel)
  * -- the exact computation of lanes/s3-encopt/src/fused_arm.c and
  * lanes/s3-encopt565/src/fused565_arm.c, and therefore byte-identical
- * to rendering the full-res frame and downsampling it separately
- * (the host tests prove this on this very code). No scratch buffer:
- * source pixels are evaluated directly, so the amendment's SS5
- * "no allocation changes" rule holds trivially. */
+ * to rendering the full-res frame and downsampling it separately.
+ * The two source rows are rendered into a 2.4 KB stack scratch (the
+ * encode thread's stack is 16 KB), so the static arena is unchanged. */
 void capture_slice_scaled(int screen, int slice, uint32_t seq, int half,
                           uint8_t *out) {
     if (!half) { capture_slice(screen, slice, seq, out); return; }
+    struct top_geom tg = top_geom_for(seq);
+    struct bot_geom bg = bot_geom_for(seq);
+    const void *gm = screen == CAPTURE_SCREEN_BOTTOM ? (const void *)&bg
+                                                     : (const void *)&tg;
+    uint8_t r0[400 * 3], r1[400 * 3];
     int ow = capture_frame_width(screen, 1);
     int lines = capture_slice_lines_h(slice, 1);
     int y0 = 0;
     for (int i = 0; i < slice; i++) y0 += capture_slice_lines_h(i, 1);
     for (int y = 0; y < lines; y++) {
         int sy = 2 * (y0 + y);
+        render_row(screen, sy, gm, r0);
+        render_row(screen, sy + 1, gm, r1);
         uint8_t *row = out + (size_t)y * (size_t)ow * 3;
         for (int x = 0; x < ow; x++) {
-            int sx = 2 * x;
-            unsigned acc[3] = {0, 0, 0};
-            for (int dy = 0; dy < 2; dy++) {
-                for (int dx = 0; dx < 2; dx++) {
-                    struct rgb c = (screen == CAPTURE_SCREEN_BOTTOM)
-                        ? bottom_pixel(sx + dx, sy + dy, seq)
-                        : top_pixel(sx + dx, sy + dy, seq);
-                    acc[0] += c.r; acc[1] += c.g; acc[2] += c.b;
-                }
-            }
-            row[x * 3 + 0] = (uint8_t)(acc[0] / 4);
-            row[x * 3 + 1] = (uint8_t)(acc[1] / 4);
-            row[x * 3 + 2] = (uint8_t)(acc[2] / 4);
+            const uint8_t *a = r0 + x * 6, *b = r1 + x * 6;
+            for (int c = 0; c < 3; c++)
+                row[x * 3 + c] = (uint8_t)(((unsigned)a[c] + a[c + 3] +
+                                            b[c] + b[c + 3]) / 4);
         }
     }
 }

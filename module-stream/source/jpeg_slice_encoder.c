@@ -67,7 +67,8 @@ JsliceEnc *jslice_open_ex(int width, int height, int quality,
     if (width <= 0 || height <= 0 || quality < 1 || quality > 100 ||
         !out_buf || out_cap < 1024)
         return NULL;
-    JsliceEnc *enc = (JsliceEnc *)calloc(1, sizeof(*enc));
+    /* volatile: read after the setjmp below returns via longjmp. */
+    JsliceEnc *volatile enc = (JsliceEnc *)calloc(1, sizeof(*enc));
     if (!enc) return NULL;
     enc->width = width;
     enc->height = height;
@@ -140,6 +141,25 @@ int jslice_finish(JsliceEnc *enc, size_t *out_len) {
         return enc->dest.overflow ? JSLICE_ERR_FULL : JSLICE_ERR_LIB;
     jpeg_finish_compress(&enc->cinfo);
     *out_len = enc->dest.cap - enc->dest.pub.free_in_buffer;
+    return JSLICE_OK;
+}
+
+int jslice_reset(JsliceEnc *enc, int quality,
+                 uint8_t *out_buf, size_t out_cap) {
+    if (!enc || quality < 1 || quality > 100 || !out_buf || out_cap < 1024)
+        return JSLICE_ERR_ARG;
+    if (setjmp(enc->err.jb))
+        return JSLICE_ERR_LIB;
+    /* Back to CSTATE_START whatever happened to the previous frame
+     * (finished, aborted mid-scan, or failed with a longjmp); keeps
+     * the permanent pool, frees the per-image pool. */
+    jpeg_abort_compress(&enc->cinfo);
+    enc->dest.buf = out_buf;
+    enc->dest.cap = out_cap;
+    enc->dest.overflow = 0;
+    enc->lines_fed = 0;
+    enc->started = 0;
+    jpeg_set_quality(&enc->cinfo, quality, TRUE);
     return JSLICE_OK;
 }
 
