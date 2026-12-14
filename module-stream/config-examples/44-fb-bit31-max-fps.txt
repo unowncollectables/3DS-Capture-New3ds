@@ -1,0 +1,20 @@
+# Max frame rate (round 7). Step 15 plus every speed toggle: fast DCT,
+# burst framebuffer reads, one reused JPEG encoder, and the CPU budget
+# taken out of the ladder (cpu_governor=off): the stream climbs to 30 fps
+# as long as the link is healthy. Queue drops, aborts, send latency and
+# backlog still step it down, so a congested Wi-Fi or a starved encoder
+# still sheds load. The encoder runs at the lowest priority (0x3E), so it
+# only uses time nobody else wants. Includes the launch hold-off (8 s).
+# Compare enc_ms_avg, rung and top_ok/bot_ok in the STATS lines with 15.
+capture_source=fb
+fb_method=bit31
+screens=both
+bottom_floor_fps=3
+fb_gpu_guard=on
+encode_prio=low
+jpeg_fast=on
+fb_burst=on
+encoder_reuse=on
+cpu_governor=off
+ladder_start=1
+launch_quiet_ms=8000

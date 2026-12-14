@@ -25,6 +25,7 @@ the module streams the synthetic test pattern exactly as before.
 | `32-ext-encode-core2.txt` | `3dscapture-ext.cxi` | encoder on New 3DS core 2 |
 | `33-ext-workers-core1.txt` | `3dscapture-ext.cxi` | freeze A/B: all worker threads on core 1 |
 | `42-fb-bit31-launch-quiet.txt` | `3dscapture.cxi` | Black 2 start-up: step 15 + the launch hold-off written out (8 s) |
+| `44-fb-bit31-max-fps.txt` | `3dscapture.cxi` | frame rate: fast DCT, burst reads, encoder reuse, no CPU budget in the ladder, start at R1 |
 | `43-fb-bit31-launch-quiet-max.txt` | `3dscapture.cxi` | Black 2 start-up, long version: 15 s hold-off, 3 s transition quiet, HB every 2 s |
 
 `tools/run_all_selftests.py` checks that every key here is one the
@@ -133,3 +134,18 @@ Layout changes (screen format/stride) keep their own, shorter hold
 (`transition_quiet_ms`, default 2 s) as before; with the app-memory
 signal in place they are a backup for launches from inside the
 Homebrew Launcher, where no new process is created.
+
+## Round 7 keys (frame rate)
+
+| Key | Values | What it does |
+|---|---|---|
+| `cpu_governor` | `on` (default) / `off` | off = CPU load never moves the ladder; drops, aborts, send latency and backlog still do |
+| `ladder_start` | 0..5, default 2 | rung a session starts at (clamped by fps_cap / jpeg_quality; with quality 75, R0 (q80) is skipped, so 0 means R1) |
+
+Always on: RGB565 full-res frames convert with one halfword load per
+pixel and no per-pixel format switch (byte-identical output, tested).
+Why the frame rate was low: the governor sat on R5 (10 fps top, q40)
+because encoding used ~50 % of a core against a 25 % budget; at R5 the
+encoder cannot climb (needs <= 15 % CPU), so cpu_governor=off + the
+speed toggles (config 44) is the fix. Not done yet: duplicate-frame
+skipping and event-driven pacing.

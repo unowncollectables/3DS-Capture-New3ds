@@ -162,6 +162,21 @@ int fbconv_slice(const struct FbDesc *d, int out_w, int half, int y0,
                     o[0] = sp[2]; o[1] = sp[1]; o[2] = sp[0];
                 }
                 break;
+            case FB_FMT_RGB565:
+                /* The common case (HOME, most ports): one halfword
+                 * load per pixel and no per-pixel format switch. spanbuf
+                 * is word aligned and the span is a multiple of 2 bytes,
+                 * so every halfword is aligned. Bytes identical to px(). */
+                for (int y = 0; y < lines; y++, sp -= 2, o += ostride) {
+                    unsigned v = *(const uint16_t *)(const void *)sp;
+                    unsigned c = (v >> 11) & 0x1F;
+                    o[0] = (uint8_t)((c << 3) | (c >> 2));
+                    c = (v >> 5) & 0x3F;
+                    o[1] = (uint8_t)((c << 2) | (c >> 4));
+                    c = v & 0x1F;
+                    o[2] = (uint8_t)((c << 3) | (c >> 2));
+                }
+                break;
             default:
                 for (int y = 0; y < lines; y++, sp -= bpp, o += ostride) {
                     unsigned r, g, b;
