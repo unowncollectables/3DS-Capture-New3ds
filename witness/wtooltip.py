@@ -330,6 +330,39 @@ REGISTRY = {
         "Your captures drive is nearly out of space, so a capture "
         "could fail mid-run. Free some space, or point Captures "
         "folder somewhere with more room."),
+    "capture_state": (
+        "The 3DS CAPTURE state: green means pictures are arriving, "
+        "blue means it is looking for or connecting to your 3DS, "
+        "amber means the pictures stopped, grey means not connected."),
+    "capture_find": (
+        "Looks for your 3DS on your Wi-Fi, trying the last one that "
+        "worked first. Start the 3DS Capture module on the console "
+        "before you click this."),
+    "capture_ip": (
+        "Your 3DS's address on the Wi-Fi, like 192.168.1.50 -- the "
+        "3DS Capture launcher shows it. It is filled in for you "
+        "after the first time it works."),
+    "capture_connect": (
+        "Connects straight to the address in the box, skipping the "
+        "search. Use it when Find my 3DS can't see the console."),
+    "capture_disconnect": (
+        "Lets go of the console and stops showing its pictures. "
+        "Click Find my 3DS (or Connect) to start again."),
+    "capture_screenshot": (
+        "Saves what is on both 3DS screens right now as PNG pictures "
+        "in the recordings folder."),
+    "capture_record": (
+        "Starts recording both screens to video files (.avi) in the "
+        "recordings folder. Click again to stop and save."),
+    "capture_folder": (
+        "Opens the folder where screenshots and recordings are saved."),
+    "capture_log": (
+        "Reads the capture.log from the 3DS's SD card "
+        "(3ds-capture/capture.log) and explains it in plain words."),
+    "capture_obs": (
+        "Shares the 3DS pictures on this PC only, so OBS can show "
+        "them: add a Browser Source with "
+        "http://127.0.0.1:8090/obs/top (or /obs/bottom)."),
     "state_banner": (
         "The big state word for this console: WORKING, LOADING, "
         "WITNESS STALE, CRASHED or DISCONNECTED. Under it are the "

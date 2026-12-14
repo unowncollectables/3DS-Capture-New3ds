@@ -941,6 +941,12 @@ class CaptureCore(object):
         self._session_layer = None     # wsession.Session, lazy
         self._persisted_for = ""
         self._rx_times = []                  # (monotonic, bytes)
+        # observers of every decoded frame: callables
+        # sink(screen_id, jpeg_payload, w, h, rgb). They run on the
+        # decode worker thread, so they must be quick and must not
+        # touch Tk (the 3DS Capture screen hands frames to its own
+        # recorder thread). A sink that raises is ignored.
+        self.frame_sinks = []
 
     # -- lifecycle ---------------------------------------------------
 
@@ -1358,6 +1364,11 @@ class CaptureCore(object):
                         self.frame_age_pc_ms[pkt.screen_id] = _age
                         self._frame_age_hist.append(_age)
                         del self._frame_age_hist[:-30]
+                for _sink in list(self.frame_sinks):
+                    try:
+                        _sink(pkt.screen_id, pkt.payload, w, h, rgb)
+                    except Exception:
+                        _log.debug("frame sink failed", exc_info=True)
                 self._emit(("cap_frame", pkt.screen_id, pkt.counter,
                             pkt.tick_ms, w, h, rgb), droppable=True)
             with self._lock:

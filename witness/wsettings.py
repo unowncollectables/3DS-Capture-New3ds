@@ -64,6 +64,15 @@ DEFAULTS = {
     "packet_autosave": False,   # save a Ghost Packet on its own
                                 # whenever a session ends, instead
                                 # of only when Nate asks for one
+    # -- the 3DS CAPTURE screen (wcapturetab) --------------------
+    "capture_last_ip": "",      # last console that really streamed
+                                # (saved only after a valid frame)
+    "capture_port": 39733,      # the console's TCP picture port
+    "capture_autoconnect": False,   # look for the console as soon
+                                    # as The Witness opens
+    "capture_size": "auto",     # picture size on the screen
+    "capture_obs": False,       # also serve the pictures to OBS on
+                                # this PC (127.0.0.1 only)
 }
 
 # Plain-words description of every key, for the Settings page.
@@ -192,6 +201,46 @@ SETTING_INFO = {
         "section": "Startup and window",
         "restart_note": "Takes effect next time The Witness starts.",
     },
+    "capture_last_ip": {
+        "label": "Last 3DS address",
+        "description": "The address of the last 3DS that really streamed pictures. The 3DS Capture screen tries it first. Filled in for you; clear it to forget it.",
+        "kind": "text",
+        "choices": None,
+        "section": "3DS Capture",
+        "restart_note": None,
+    },
+    "capture_port": {
+        "label": "3DS picture port",
+        "description": "The network port the 3DS capture module sends pictures on. Leave it at 39733 unless you changed it on the 3DS.",
+        "kind": "int",
+        "choices": None,
+        "section": "3DS Capture",
+        "restart_note": "Takes effect next time The Witness starts.",
+    },
+    "capture_autoconnect": {
+        "label": "Look for the 3DS when Witness opens",
+        "description": "Start searching for your 3DS the moment The Witness opens, so the 3DS Capture screen connects by itself.",
+        "kind": "bool",
+        "choices": None,
+        "section": "3DS Capture",
+        "restart_note": "Takes effect next time The Witness starts.",
+    },
+    "capture_size": {
+        "label": "3DS picture size",
+        "description": "How big the 3DS pictures are drawn: Auto fits the window, or force normal (1x) or double (2x) size.",
+        "kind": "choice",
+        "choices": ["auto", "1x", "2x"],
+        "section": "3DS Capture",
+        "restart_note": None,
+    },
+    "capture_obs": {
+        "label": "Share the pictures with OBS",
+        "description": "Also serve the 3DS pictures on this PC only (http://127.0.0.1:8090) so OBS can show them as a Browser Source.",
+        "kind": "bool",
+        "choices": None,
+        "section": "3DS Capture",
+        "restart_note": "Takes effect next time The Witness starts.",
+    },
 }
 
 
@@ -210,7 +259,7 @@ def _is_valid(key, value):
     if kind == "int":
         if isinstance(value, bool) or not isinstance(value, int):
             return False
-        if key == "port":
+        if key in ("port", "capture_port"):
             return 1 <= value <= 65535
         return True
     if kind == "choice":

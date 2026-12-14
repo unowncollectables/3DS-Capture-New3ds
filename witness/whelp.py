@@ -32,6 +32,7 @@ SHORTCUTS = [
     ("Ctrl+3", "Switch to the third tab."),
     ("Ctrl+4", "Switch to the fourth tab."),
     ("Ctrl+5", "Switch to the fifth tab."),
+    ("Ctrl+6", "Switch to the sixth tab."),
     ("Esc", "Close the pop-up window you have open (Help, a digest, "
             "a timeline, and the like)."),
 ]
@@ -211,8 +212,8 @@ HELP_SECTIONS = [
         "caught up.\n\n"
         "Ctrl+F -- jump straight to the search box on the SESSIONS "
         "tab, ready to type.\n\n"
-        "Ctrl+1 to Ctrl+5 -- switch tabs: Ctrl+1 for the first tab, "
-        "Ctrl+2 for the second, and so on up to Ctrl+5.\n\n"
+        "Ctrl+1 to Ctrl+6 -- switch tabs: Ctrl+1 for the first tab, "
+        "Ctrl+2 for the second, and so on up to Ctrl+6.\n\n"
         "Esc -- close the pop-up window you have open: this Help "
         "window, a digest, a timeline, and windows like them.",
     ),
@@ -274,6 +275,34 @@ HELP_SECTIONS = [
         "hide the raw feed and the plain-English panel. Purely "
         "about what you look at: the capture saves everything "
         "regardless.",
+    ),
+    (
+        "3DS CAPTURE -- seeing your 3DS on the PC",
+        "The 3DS CAPTURE tab shows what is on your New 3DS's two "
+        "screens, live, right here -- there is no separate viewer "
+        "to run.\n\n"
+        "To use it: start the 3DS Capture module on the console "
+        "(Homebrew Launcher, then 3dscapture-launcher), then click "
+        "Find my 3DS. If your Wi-Fi hides it, type the address the "
+        "launcher shows into the box and click Connect. After the "
+        "first picture arrives the address is remembered.\n\n"
+        "Under the pictures: frames per second for each screen, how "
+        "much Wi-Fi it is using (kbps), and how many frames were "
+        "dropped. A few drops are normal; lots of them means the "
+        "Wi-Fi is struggling.\n\n"
+        "Screenshot saves both screens as PNG pictures. Record "
+        "writes each screen to a video file (.avi) until you press "
+        "it again. Open recordings folder shows you where they go. "
+        "Stop / Disconnect lets go of the console.\n\n"
+        "Load capture.log reads the log file the 3DS module writes "
+        "on its SD card (3ds-capture/capture.log) and explains in "
+        "plain words what happened: whether it started, whether "
+        "real screen capture worked, how hard it worked the CPU, "
+        "and whether frames were dropped. Send that file to Ghost "
+        "if something looks wrong.\n\n"
+        "Share with OBS serves the pictures on this PC only, so OBS "
+        "can show them as a Browser Source "
+        "(http://127.0.0.1:8090/obs/top).",
     ),
     (
         "About The Witness",

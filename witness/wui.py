@@ -87,6 +87,11 @@ try:
 except ImportError:            # friendly dialogs are additive too
     wdialogs = None
 
+try:
+    import wcapturetab         # the 3DS CAPTURE screen (additive too)
+except ImportError:
+    wcapturetab = None
+
 # -- theme -----------------------------------------------------------
 # The design system lives in wtheme (v4): tokens for a dark and a
 # light palette, a typography scale, and the ttk styling, all
@@ -99,7 +104,7 @@ except ImportError:            # friendly dialogs are additive too
 # palettes -- a state's colour is a fact about the game, not
 # window decoration -- and every state also carries a glyph
 # (STATE_GLYPH), so colour is never the only signal.
-APP_VERSION = "4.0"
+APP_VERSION = "4.1"
 
 BG = "#100F12"
 SURFACE = "#1B1A1F"
@@ -252,6 +257,10 @@ class WitnessApp(object):
         self.core = wcore.WitnessCore(
             outdir=settings["outdir"], bind=settings["bind"],
             port=int(settings["port"]))
+        self.fonts = _FONTS         # for the 3DS CAPTURE screen
+        self.palette = _PALETTE
+        self.wdialogs = wdialogs
+        self.capture = None         # wcapturetab.CaptureTab
         self.tabs = {}
         self.chip_labels = {}
         self._alerted = set()       # tags currently known CRASHED
@@ -376,6 +385,7 @@ class WitnessApp(object):
         self._show_live_placeholder()
         self._build_library_tab()
         self._build_builds_tab()
+        self._build_capture_tab()
         self._build_settings_tab()
         self._build_help_tab()
         self._bind_shortcuts()
@@ -432,7 +442,7 @@ class WitnessApp(object):
                                           self._refresh_builds()))
         root.bind_all("<Control-f>", self._shortcut_search)
         root.bind_all("<Control-F>", self._shortcut_search)
-        for i in range(5):
+        for i in range(6):
             root.bind_all("<Control-Key-%d>" % (i + 1),
                           lambda _e, i=i: self._select_tab(i))
 
@@ -547,6 +557,8 @@ class WitnessApp(object):
         self._film = {}
         self.settings["outdir"] = chosen
         self._reset_stores()
+        if self.capture is not None:
+            self.capture.ctl.set_outdir(chosen)
         for child in self.live_notebook.winfo_children():
             child.destroy()
         for child in self.chips.winfo_children():
@@ -604,6 +616,11 @@ class WitnessApp(object):
         if self._tray is not None:
             try:
                 self._tray.stop()
+            except Exception:
+                pass
+        if self.capture is not None:
+            try:
+                self.capture.close()
             except Exception:
                 pass
         self.core.close()
@@ -1675,6 +1692,31 @@ class WitnessApp(object):
     # and one-line descriptions Nate reads here are the same words
     # the settings file documents -- one source of truth, and a
     # new setting appears here by adding its metadata there.
+
+    def _build_capture_tab(self):
+        """The 3DS CAPTURE screen (wcapturetab). If it cannot be
+        built, the rest of The Witness still opens."""
+        if wcapturetab is None:
+            return
+        try:
+            self.capture = wcapturetab.build_tab(self, self.notebook)
+            self.notebook.add(self.capture.frame, text="3DS CAPTURE")
+        except Exception:
+            import traceback
+            self.capture = None
+            sys_err = traceback.format_exc()
+            fr = ttk.Frame(self.notebook)
+            self.notebook.add(fr, text="3DS CAPTURE")
+            ttk.Label(fr, text="The 3DS Capture screen could not start.",
+                      font=_FONTS["base_bold"]).pack(padx=16, pady=(16, 4),
+                                                     anchor="w")
+            ttk.Label(fr, text="The rest of The Witness works. Details "
+                      "for Ghost:", style="Dim.TLabel").pack(
+                          padx=16, anchor="w")
+            txt = tk.Text(fr, height=14, bg=FEED_BG, fg=FEED_FG)
+            txt.pack(fill="both", expand=True, padx=16, pady=8)
+            txt.insert("1.0", sys_err)
+            txt.config(state="disabled")
 
     def _build_settings_tab(self):
         frame = ttk.Frame(self.notebook)
