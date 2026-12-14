@@ -97,6 +97,10 @@ def steps(console):
             add("console build: %s" % tree,
                 ["sh", os.path.join(tree, "build.sh")], needs=dkp,
                 timeout=900)
+        import tempfile
+        add("SD package (stage + zip + verify_package2)",
+            [PY, "tools/make_sdpackage.py", "--no-build", "--out",
+             os.path.join(tempfile.gettempdir(), "3dscap-sdpackage-selftest")])
         add("verify_cxi probe.cxi (...caa01)",
             [PY, "module-stream/verify_cxi.py", "module-probe/probe.cxi",
              "--expect-program-id", "00040130000caa01"], needs=dkp)

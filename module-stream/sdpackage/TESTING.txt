@@ -1,0 +1,104 @@
+3DS CAPTURE -- HARDWARE TEST CHECKLIST (steps 00 to 32)
+=========================================================
+
+What is on this SD package
+--------------------------
+  luma/sysmodules/<module>.cxi      the streaming module, DEFAULT build
+  3ds-capture/alt/3dscapture-ext.cxi  the "-ext" build (extra permissions,
+                                    needed for steps 20-32). Not active
+                                    until you swap it in (see below).
+  3ds/3dscapture-launcher/          the launcher (start/stop the module)
+  3ds-capture/config.txt            the config the module reads
+  3ds-capture/config-examples/      one ready-made config per step
+  3ds-capture/TESTING.txt           this file
+
+Copy the package's 3ds, luma and 3ds-capture folders to the root of the
+SD card (merge with what is there). Luma's "load external FIRMs and
+modules" option must be on.
+
+How every step works
+--------------------
+  1. Copy the step's file from 3ds-capture/config-examples/ over
+     3ds-capture/config.txt (on the PC, or with an SD file manager).
+  2. Start the module with the launcher (Homebrew Launcher ->
+     3dscapture-launcher). Start a game or stay on the HOME Menu.
+  3. On the PC: python spike2-full/pc_viewer.py <console IP>
+  4. Watch for a minute, try what the step says, then stop the module
+     from the launcher.
+  5. Copy 3ds-capture/capture.log off the SD card and keep it, named
+     after the step (e.g. step10-capture.log). If the module crashed,
+     keep the log anyway -- it ends on the line that failed.
+
+Swapping to the -ext build (steps 20-32) and back
+-------------------------------------------------
+  Note the exact file name of the .cxi in luma/sysmodules/. Rename it
+  to keep it (e.g. add ".default" on the end), then copy
+  3ds-capture/alt/3dscapture-ext.cxi into luma/sysmodules/ and give it
+  that exact original file name. Reboot. To go back, delete it and
+  rename the ".default" one back. Only ONE .cxi with that name may be
+  in luma/sysmodules/ at a time.
+
+The steps
+---------
+00  00-default.txt  (either build)
+    Expect: the moving colour-bar TEST PATTERN, like before.
+    Log: SELFTEST ... reason=synthetic-capture
+    This is the known-safe baseline. If this fails, stop and send logs.
+
+10  10-fb-bit31.txt  (default build)
+    Expect: the REAL top screen in the viewer.
+    Log: CAPTURE screen=top state=LIVE ... and
+         SELFTEST result=PASS reason=fb-capture
+    If you see the test pattern instead: send the log, the line with
+    state=FALLBACK reason=... says why. If the module crashed, the log
+    ends at "CAPTURE try=first-read".
+
+11  11-fb-bit31-both-screens.txt  (default build)
+    Expect: both real screens. Check colours look right (no red/blue
+    swap), nothing upside down or mirrored, in a game AND on the HOME
+    Menu. Press s in the viewer to save screenshots to compare.
+
+12  12-fb-bit31-right-eye.txt  (default build)
+    Use a 3D game with the 3D slider up. The top stream should be the
+    right eye (shifted slightly vs. step 10). With 3D off it shows the
+    left eye -- that is correct.
+
+13  13-fb-bit31-rosalina-select.txt  (default build)
+    Only if steps 10-12 showed tearing, flicker or a one-frame lag.
+    Expect: same picture; tell us if it looks better or worse.
+
+    During 10-13 also note: any ghosting/stale image, game slowdown,
+    and the STATS lines (enc_ms_avg, peak1s_pct, fb_frames,
+    pattern_frames).
+
+20  20-ext-fb-vram.txt  (-ext build)
+    Expect: real screens for games that keep their screens in video
+    memory; others show the pattern with reason=pa-not-vram (that is
+    an answer, not a failure).
+
+21  21-ext-fb-gsp.txt  (-ext build)
+    Expect: real screens; addresses come from the GPU service instead
+    of the registers.
+
+30  30-ext-sleep-pause.txt  (-ext build)
+    While streaming, shut the lid for ~10 s, then open it.
+    Expect: the viewer says "no frames for N s" while shut, then the
+    picture comes back. Log: SLEEP state=paused reason=lid-closed then
+    SLEEP state=resumed paused_ms=...
+
+31  31-ext-encode-core1.txt  (-ext build)
+    Log: CORE thread=encode requested=1 ... result=OK
+    Compare fps / enc_ms_avg and how smooth the GAME feels vs. step 10.
+
+32  32-ext-encode-core2.txt  (-ext build, New 3DS)
+    Log: either result=OK or "FAILED fallback=default" (harmless).
+    Same comparison as step 31.
+
+Optional, any step: add the line  fb_snapshot=on  to the config (see
+config-examples/README.md). It copies each strip of the screen before
+encoding it, which may reduce tearing. Note whether tearing changes.
+
+Removing everything
+-------------------
+Delete exactly the files listed in REMOVAL.txt (it is in the package
+zip, next to the folders). Nothing else is ever written.
