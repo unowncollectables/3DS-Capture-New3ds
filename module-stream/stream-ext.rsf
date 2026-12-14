@@ -1,6 +1,10 @@
 # stream-ext.rsf -- the OPT-IN "-ext" exheader for 3dscapture-ext.cxi.
 #
 # Generated from stream.rsf by hand; differences (and ONLY these):
+#   AffinityMask 1 -> 3        encode_core=1 may place the encoder on
+#                              core 1 (IdealProcessor stays 0, so every
+#                              thread created with the default core
+#                              still lands on core 0, as before)
 #   CanAccessCore2: true       encode_core=2 on New 3DS (if the kernel
 #                              lets a sysmodule use it; else fallback)
 #   + gsp::Gpu                 fb_method=gsp (ImportDisplayCaptureInfo
@@ -37,9 +41,9 @@ Option:
   EnableCompress          : false
 
 AccessControlInfo:
-  IdealProcessor                : 1
+  IdealProcessor                : 0
   AffinityMask                  : 3
-  Priority                      : 48
+  Priority                      : 30
   DisableDebug                  : false
   EnableForceDebug              : false
   CanWriteSharedPage            : false
@@ -78,7 +82,6 @@ AccessControlInfo:
     ExitProcess: 3
     ExitThread: 9
     FlushProcessDataCache: 84
-    GetProcessorID: 17
     GetProcessId: 53
     GetResourceLimit: 56
     GetResourceLimitLimitValues: 57
