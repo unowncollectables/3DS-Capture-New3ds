@@ -116,7 +116,14 @@ void gov_state_init_variant(struct GovState *s, int fps_cap,
     s->backlog_hot = 0;
     s->cpu_hard = 0.40; s->cpu_soft = 0.25; s->cpu_clean = 0.15;
     s->cpu_budget_pct = 25;
-    s->rung = 2;                                   /* SS5.5 start R2 */
+    s->cpu_enabled = 1;
+    gov_set_start_rung(s, 2);                      /* SS5.5 start R2 */
+}
+
+void gov_set_start_rung(struct GovState *s, int idx) {
+    if (idx < 0) idx = 0;
+    if (idx > s->rung_count - 1) idx = s->rung_count - 1;
+    s->rung = idx;
     while (s->rung < s->rung_count - 1 && !gov_rung_eligible(s, s->rung))
         s->rung++;
 }
@@ -170,12 +177,13 @@ int gov_state_tick(struct GovState *s, const struct GovInputs *in,
 
     const char *cls = NULL;
     int hard = 0;
-    if (in->cpu_frac > s->cpu_hard)     { cls = "cpu-hard";        hard = 1; }
+    const int cpu_on = s->cpu_enabled;
+    if (cpu_on && in->cpu_frac > s->cpu_hard) { cls = "cpu-hard";  hard = 1; }
     else if (in->queue_drops >= 3)      { cls = "queue-drops";     hard = 1; }
     else if (in->aborts >= 1)           { cls = "aborts";          hard = 1; }
     else if (in->send_lat_avg_ms > 200) { cls = "send-lat-hard";   hard = 1; }
     else if (s->backlog_hot >= 2)       { cls = "backlog-hard";    hard = 1; }
-    else if (in->cpu_frac > s->cpu_soft) { cls = "cpu-soft"; }
+    else if (cpu_on && in->cpu_frac > s->cpu_soft) { cls = "cpu-soft"; }
     else if (in->send_lat_avg_ms > 100) { cls = "send-lat-soft"; }
     else if (in->backlog > 0.50)        { cls = "backlog-soft"; }
 
@@ -192,7 +200,7 @@ int gov_state_tick(struct GovState *s, const struct GovInputs *in,
         return 0;                       /* floor: shed by drops */
     }
 
-    int clean = in->cpu_frac <= s->cpu_clean && in->backlog <= 0.10 &&
+    int clean = (!cpu_on || in->cpu_frac <= s->cpu_clean) && in->backlog <= 0.10 &&
                 in->queue_drops == 0 && in->aborts == 0 &&
                 in->send_lat_avg_ms <= 50;
     if (!clean) { s->good_ticks = 0; return 0; }

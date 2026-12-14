@@ -94,6 +94,11 @@ struct GovState {
      * gov_set_cpu_budget() scales all three (x1.6, x1, x0.6). */
     double cpu_hard, cpu_soft, cpu_clean;
     int cpu_budget_pct;
+    /* cpu_governor=off (round 7): CPU load never steps the ladder down
+     * and never blocks a step up. Queue drops, aborts, send latency and
+     * backlog still do, so a congested link or a starved encoder still
+     * sheds load; only the self-imposed CPU budget goes away. Default 1. */
+    int cpu_enabled;
 };
 
 struct GovEvent {
@@ -121,6 +126,11 @@ const struct Rung *gov_current(const struct GovState *s);
  * would cost ~1.5x more and trip the 25 % limit straight away.
  * Out-of-range values are clamped. */
 void gov_set_cpu_budget(struct GovState *s, int pct);
+
+/* ladder_start (round 7): the rung a session starts at (default 2, as
+ * PROTOCOL SS5.5). Clamped to the table, then moved down to the first
+ * rung the fps/quality caps allow. */
+void gov_set_start_rung(struct GovState *s, int idx);
 
 /* Bottom-screen frame rate for a rung. screens: 0 top, 1 bottom,
  * 2 both. Bottom-only takes the rung's top rate (no top stream to

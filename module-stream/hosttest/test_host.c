@@ -392,6 +392,49 @@ static void test_launch(void) {
           !launch_quiet_active(&qw, 8000u), "wrap-safe");
 }
 
+static void test_governor_cpu_off(void) {
+    struct GovState s; struct GovEvent ev;
+    struct GovInputs hot = { 0.95, 0.0, 0, 0, 10 };
+    struct GovInputs busy = { 0.50, 0.0, 0, 0, 10 };   /* busy but healthy otherwise */
+    gov_state_init_variant(&s, 30, 75, LADDER_PINNED);
+    CHECK(s.cpu_enabled == 1, "cpu governor on by default");
+    CHECK(gov_state_tick(&s, &hot, &ev) && ev.to > ev.from, "default: 95%% CPU steps down");
+    gov_state_init_variant(&s, 30, 75, LADDER_PINNED);
+    s.cpu_enabled = 0;
+    int down = 0;
+    for (int i = 0; i < 15; i++)
+        if (gov_state_tick(&s, &hot, &ev) && ev.to > ev.from) down++;
+    CHECK(!down && s.rung == 2, "cpu_governor=off: CPU load never steps down (rung %d)", s.rung);
+    /* congestion still sheds load */
+    gov_state_init_variant(&s, 30, 75, LADDER_PINNED); s.cpu_enabled = 0;
+    struct GovInputs drops = { 0.0, 0.0, 3, 0, 10 };
+    struct GovInputs lat = { 0.0, 0.0, 0, 0, 250 };
+    struct GovInputs abrt = { 0.0, 0.0, 0, 1, 10 };
+    CHECK(gov_state_tick(&s, &drops, &ev) && ev.to == 3, "cpu off: queue drops still step down");
+    gov_state_init_variant(&s, 30, 75, LADDER_PINNED); s.cpu_enabled = 0;
+    CHECK(gov_state_tick(&s, &lat, &ev) && ev.to == 3, "cpu off: send latency still steps down");
+    gov_state_init_variant(&s, 30, 75, LADDER_PINNED); s.cpu_enabled = 0;
+    CHECK(gov_state_tick(&s, &abrt, &ev) && ev.to == 3, "cpu off: aborts still step down");
+    /* a busy but healthy stream climbs: 20 clean ticks, rung 2 -> 1 */
+    gov_state_init_variant(&s, 30, 75, LADDER_PINNED); s.cpu_enabled = 0;
+    for (int i = 0; i < 25; i++) gov_state_tick(&s, &busy, &ev);
+    CHECK(s.rung == 1, "cpu off: a healthy busy stream climbs the ladder (rung %d)", s.rung);
+    gov_state_init_variant(&s, 30, 75, LADDER_PINNED);
+    for (int i = 0; i < 60; i++) gov_state_tick(&s, &busy, &ev);
+    CHECK(s.rung >= 3, "default: the same 50%% CPU stream is pushed down (rung %d)", s.rung);
+    /* start rung */
+    gov_state_init_variant(&s, 30, 75, LADDER_PINNED);
+    gov_set_start_rung(&s, 1);
+    CHECK(s.rung == 1 && gov_current(&s)->top_fps == 30, "ladder_start=1 -> R1 (30 fps, q70)");
+    gov_set_start_rung(&s, 0);
+    CHECK(s.rung == 1, "ladder_start=0 with jpeg_quality 75: R0 (q80) is over the cap, so R1");
+    gov_state_init_variant(&s, 20, 75, LADDER_PINNED);
+    gov_set_start_rung(&s, 0);
+    CHECK(gov_current(&s)->top_fps <= 20, "fps_cap 20 clamps ladder_start (rung %d)", s.rung);
+    gov_set_start_rung(&s, 99);
+    CHECK(s.rung == 5, "ladder_start beyond the table clamps to the floor");
+}
+
 int main(int argc, char **argv) {
     int bench = argc > 1 && strcmp(argv[1], "--bench") == 0;
     test_synth_identity();
@@ -403,6 +446,7 @@ int main(int argc, char **argv) {
     test_jpeg_fast();
     test_bottom_fps();
     test_launch();
+    test_governor_cpu_off();
     test_fb(&checks, &fails);
     if (bench) { bench_synth(); bench_jpeg(); bench_jpeg_fast(); bench_fb(); }
     printf("%s: %d checks, %d failed\n", fails ? "HOSTTEST FAIL" : "HOSTTEST PASS", checks, fails);

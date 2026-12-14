@@ -85,6 +85,9 @@ struct Config {
     /* Round 7 (Black 2 start-up clash, frame rate): */
     int launch_quiet_ms; /* launch_quiet_ms=0..30000, default 8000 (0 = off):
                           * go fully idle this long after an app starts */
+    int cpu_governor;    /* cpu_governor=on (default) | off: off = CPU load
+                          * never moves the ladder (drops/latency still do) */
+    int ladder_start;    /* ladder_start=0..5, default 2 (PROTOCOL R2) */
     int source_sd;       /* 1 if config.txt was read */
 };
 

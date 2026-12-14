@@ -248,6 +248,7 @@ static void config_defaults(struct Config *c) {
     c->soc_buffer_kb = 256; c->send_timeout_ms = 250; c->transition_quiet_ms = 2000;
     c->module_core = 1; c->heartbeat_ms = 1000;
     c->launch_quiet_ms = 8000;   /* round 7: idle this long after an app starts */
+    c->cpu_governor = 1; c->ladder_start = 2;
 }
 
 static void config_load(struct Config *c) {
@@ -441,6 +442,14 @@ static void config_load(struct Config *c) {
             if (parse_int_strict(val, &v) && v >= 0 && v <= (long)LAUNCH_QUIET_MAX_MS)
                 c->launch_quiet_ms = (int)v;
             else warnf(lineno, "launch_quiet_ms", "bad-value");
+        } else if (!strcasecmp(key, "cpu_governor")) {
+            if (!strcasecmp(val, "on")) c->cpu_governor = 1;
+            else if (!strcasecmp(val, "off")) c->cpu_governor = 0;
+            else warnf(lineno, "cpu_governor", "bad-value");
+        } else if (!strcasecmp(key, "ladder_start")) {
+            if (parse_int_strict(val, &v) && v >= 0 && v <= 5)
+                c->ladder_start = (int)v;
+            else warnf(lineno, "ladder_start", "bad-value");
         } else if (!strcasecmp(key, "soc_buffer_kb")) {
             if (parse_int_strict(val, &v) && v >= 64 && v <= 256 && (v % 4) == 0)
                 c->soc_buffer_kb = (int)v;
@@ -498,6 +507,8 @@ void gov_on_connect(void) {
     gov_state_init_variant(&fresh, g.cfg.fps_cap, g.cfg.jpeg_quality,
                            g.cfg.ladder_variant);      /* SS5.5 R2 */
     gov_set_cpu_budget(&fresh, g.cfg.cpu_budget_pct);
+    fresh.cpu_enabled = g.cfg.cpu_governor;
+    gov_set_start_rung(&fresh, g.cfg.ladder_start);
     LightLock_Lock(&g.stats_lock);
     g.gov = fresh;
     LightLock_Unlock(&g.stats_lock);
@@ -792,6 +803,8 @@ int main(void) {
     gov_state_init_variant(&g.gov, g.cfg.fps_cap, g.cfg.jpeg_quality,
                            g.cfg.ladder_variant);
     gov_set_cpu_budget(&g.gov, g.cfg.cpu_budget_pct);
+    g.gov.cpu_enabled = g.cfg.cpu_governor;
+    gov_set_start_rung(&g.gov, g.cfg.ladder_start);
 
     /* New fields go at the END of this line: tools/parse_capture_log.py
      * matches the established prefix and ignores what follows. */
@@ -824,9 +837,10 @@ int main(void) {
 
     /* Start-up the sysmodule way (sysinit.c): no APT, no HID, a fixed
      * heap instead of every free byte of the shared BASE budget. */
-    slogf("3DSCAP CONFIG3 soc_buffer_kb=%d send_timeout_ms=%d transition_quiet_ms=%d module_core=%d heartbeat_ms=%d launch_quiet_ms=%d",
+    slogf("3DSCAP CONFIG3 soc_buffer_kb=%d send_timeout_ms=%d transition_quiet_ms=%d module_core=%d heartbeat_ms=%d launch_quiet_ms=%d cpu_governor=%s ladder_start=%d",
           g.cfg.soc_buffer_kb, g.cfg.send_timeout_ms, g.cfg.transition_quiet_ms,
-          g.cfg.module_core, g.cfg.heartbeat_ms, g.cfg.launch_quiet_ms);
+          g.cfg.module_core, g.cfg.heartbeat_ms, g.cfg.launch_quiet_ms,
+          g.cfg.cpu_governor ? "on" : "off", g.cfg.ladder_start);
     slogf("3DSCAP SYSINIT appinit=srv,fs,sdmc apt=off hid=off heap=%lu linear=%lu commit_free_at_start=%lu commit_free_now=%lu reslimit=%s legacy_appinit=%s heap_greedy=%s",
           (unsigned long)g_sysinit.heap_size, (unsigned long)g_sysinit.linear_size,
           (unsigned long)g_sysinit.commit_free_at_start,
