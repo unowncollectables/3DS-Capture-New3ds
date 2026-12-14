@@ -294,7 +294,7 @@ def make_encoder(here, allow_helper=True, log=print):
         return enc
     if allow_helper:
         log("[sim2] WARNING: ./jpeg_enc helper not found -- run "
-            "./build_encoder.sh; falling back to Pillow (see SIM2.md)")
+            "make -C tools jpeg_enc; falling back to Pillow")
     enc = PillowEncoder()
     log(f"[sim2] encoder: {enc.name}")
     return enc
