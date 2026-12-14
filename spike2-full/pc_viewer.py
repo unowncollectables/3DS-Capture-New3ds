@@ -919,6 +919,8 @@ def main(argv=None):
         return 0
     saved = load_settings()
     ip = a.ip or saved.get("ip")
+    if not ip and not a.probe and not a.no_window:
+        ip = _ask_ip()          # double-clicked with no IP yet: ask in a small window
     if not ip: ap.error("console IP address required the first time (or --selftest)")
     if not a.ip: print(f"using the last console IP {ip} (from {settings_path()})")
     if a.probe:
@@ -953,10 +955,41 @@ def main(argv=None):
                    test_keys=a.test_keys.split(",") if a.test_keys else None)
     except OSError as e:
         outputs.close()
-        print(f"could not connect to {ip}: {e}", file=sys.stderr); return 1
+        print(f"could not connect to {ip}: {e}", file=sys.stderr)
+        _gui_error(f"Could not connect to the 3DS at {ip}.\n\n{e}\n\n"
+                   "Is the module started in the launcher, and are the 3DS and PC on the same Wi-Fi?\n"
+                   "Next time it will ask for the IP again.")
+        save_settings({"ip": ""})
+        return 1
     save_settings({"ip": ip, "port": a.port, "scale": scale, "layout": res["layout"],
                    "geometry": res["geometry"]})
     return 0
+
+def _ask_ip():
+    """Small Tk prompt for the console IP (used when started by double-click)."""
+    try:
+        import tkinter as tk
+        from tkinter import simpledialog
+        root = tk.Tk(); root.withdraw()
+        ip = simpledialog.askstring("3DS Capture",
+            "Enter your 3DS's IP address\n(the launcher shows it when you start the module):",
+            parent=root)
+        root.destroy()
+        return (ip or "").strip() or None
+    except Exception:
+        return None
+
+def _gui_error(msg):
+    """Show an error box when there is no console to print to (pythonw / shortcut)."""
+    if sys.stderr is not None and getattr(sys.stderr, "isatty", lambda: False)():
+        return
+    try:
+        import tkinter as tk
+        from tkinter import messagebox
+        root = tk.Tk(); root.withdraw()
+        messagebox.showerror("3DS Capture", msg, parent=root); root.destroy()
+    except Exception:
+        pass
 
 if __name__ == "__main__":
     sys.exit(main())
