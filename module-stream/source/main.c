@@ -15,6 +15,7 @@
  * exit/abort paths; main() ends in the park/supervise loop.
  */
 #include "stream.h"
+#include "prio.h"
 #include "fbsrc.h"
 #include "capture.h"
 #include "fbconv.h"
@@ -643,6 +644,20 @@ static void sleep_watch_thread(void *arg) {
     ptmuExit();
 }
 
+/* ---------------- thread helpers (round 6) ---------------- */
+static volatile int s_core_probe;
+static void core_probe_thread(void *arg) {
+    (void)arg;
+    s_core_probe = 1;   /* proves a thread created on core 1 gets scheduled */
+}
+static Thread create_logged(const char *name, ThreadFunc fn, size_t stack,
+                            int prio, int core, bool detached) {
+    Thread t = threadCreate(fn, NULL, stack, prio, core, detached);
+    slogf("3DSCAP THREAD name=%s prio=0x%02X core=%d result=%s",
+          name, prio, core, t ? "OK" : "FAILED");
+    return t;
+}
+
 /* ---------------- main / supervisor ---------------- */
 int main(void) {
     memset(&g, 0, sizeof(g));
@@ -660,16 +675,14 @@ int main(void) {
     Result srv_rc = srvInit();
     Result fs_rc = fsInit();
 
-    config_load(&g.cfg);
-    gov_state_init_variant(&g.gov, g.cfg.fps_cap, g.cfg.jpeg_quality,
-                           g.cfg.ladder_variant);
-    gov_set_cpu_budget(&g.gov, g.cfg.cpu_budget_pct);
-
-    if (g.cfg.log_on && R_SUCCEEDED(fs_rc)) {
+    /* Round 6: the log is opened FIRST, before config_load or anything
+     * else that could fail, so a module that dies early still leaves a
+     * BOOT line (and the srv/fs results) on the SD. It is opened
+     * unconditionally; log=off in config.txt closes and removes it
+     * again right after the config is read. */
+    if (R_SUCCEEDED(fs_rc)) {
         mkdir("sdmc:/3ds-capture", 0777);
-        /* Keep the last two runs (round 2): after a freeze and a
-         * reboot, starting the module again must not wipe the log
-         * that shows the freeze. capture.log -> capture-1.log ->
+        /* Keep the last two runs: capture.log -> capture-1.log ->
          * capture-2.log; the oldest is dropped. */
         remove("sdmc:/3ds-capture/capture-2.log");
         rename("sdmc:/3ds-capture/capture-1.log", "sdmc:/3ds-capture/capture-2.log");
@@ -680,9 +693,23 @@ int main(void) {
          * accounting commits/counts (S6-LOG, F-LOG-1 L4). */
         if (log_file) setvbuf(log_file, NULL, _IONBF, 0);
     }
+    slogf("3DSCAP BOOT build=stream-1 proto=WCF2 log=%s", log_file ? "on" : "off");
+    slogf("3DSCAP EARLY srv=0x%08lX fs=0x%08lX log_file=%s",
+          (unsigned long)srv_rc, (unsigned long)fs_rc, log_file ? "open" : "none");
+    log_flush();
 
-    slogf("3DSCAP BOOT build=stream-1 proto=WCF2 log=%s",
-          g.cfg.log_on ? "on" : "off");
+    config_load(&g.cfg);
+    if (!g.cfg.log_on && log_file) {
+        slogf("3DSCAP BOOT log=off requested by config; closing and removing the log");
+        log_flush();
+        fclose(log_file);
+        log_file = NULL;
+        remove("sdmc:/3ds-capture/capture.log");
+    }
+    gov_state_init_variant(&g.gov, g.cfg.fps_cap, g.cfg.jpeg_quality,
+                           g.cfg.ladder_variant);
+    gov_set_cpu_budget(&g.gov, g.cfg.cpu_budget_pct);
+
     /* New fields go at the END of this line: tools/parse_capture_log.py
      * matches the established prefix and ignores what follows. */
     slogf("3DSCAP CONFIG source=%s port=%d fps_cap=%d quality=%d screens=%s discovery=%s ladder=%s encoder_reuse=%s tcp_sndbuf_kb=%d capture_source=%s fb_method=%s capture_eye=%s fb_select=%s sleep_pause=%s encode_core=%d fb_cache=%s fb_snapshot=%s",
@@ -811,62 +838,67 @@ int main(void) {
     /* Worker threads (ARCHITECTURE SS2.1): Capture highest of ours,
      * then Encode, then Network lowest. Priorities are relative to
      * the supervisor's own. */
-    int base_prio = 0x30;   /* supervisor priority reference point */
-    /* poll_relax=on (round 2, default off): the capture and network
-     * threads drop below a typical app main thread (0x30) as well. */
-    int cap_prio = g.cfg.poll_relax ? 0x3D : base_prio - 8;
-    int net_prio = g.cfg.poll_relax ? 0x3D : base_prio + 4;
-    /* worker_core=1 (round 2, default off): workers on core 1, away
-     * from the app's core 0. Needs the -ext CXI (AffinityMask 3); on
-     * the default CXI threadCreate fails and we fall back. */
-    /* Round 5: every module thread on module_core (default 1, the
-     * system core where sysmodules belong; 0 = the old placement on the
-     * game's main core). worker_core=1 is the same as module_core=1. */
-    int wcore = g.cfg.worker_core == 1 ? 1 : g.cfg.module_core;
-    Thread t_cap = threadCreate(capture_thread, NULL, 8192, cap_prio, wcore, false);
+    /* Round 6: every priority comes from prio.h (checked against the
+     * exheader's Priority by check_thread_prios.py), every
+     * threadCreate result is logged, and a failure falls back to the
+     * default core exactly once -- no retry loops. */
+    int cap_prio = g.cfg.poll_relax ? PRIO_RELAX : PRIO_CAP_NORMAL;
+    int net_prio = g.cfg.poll_relax ? PRIO_RELAX : PRIO_NET_NORMAL;
+    int enc_prio = g.cfg.encode_prio_low ? PRIO_ENC_LOW : PRIO_ENC_NORMAL;
+
+    /* Core placement. Core 1 (the system core) is only usable with the
+     * -ext CXI (AffinityMask 3). It is never assumed: a tiny probe
+     * thread is created on core 1 first and must actually RUN; only
+     * then do the workers go there. Otherwise (create failed, or the
+     * thread never got scheduled) everything stays on the default
+     * core 0 and the log says why. */
+    int wcore = -2;
+    int want_core1 = g.cfg.worker_core == 1 || g.cfg.module_core == 1;
+    if (want_core1) {
+        s_core_probe = 0;
+        uint32_t t0 = now_ms();
+        Thread tp = create_logged("probe", core_probe_thread, 4096, PRIO_PROBE, 1, true);
+        while (tp && !s_core_probe && (now_ms() - t0) < 1000)
+            svcSleepThread(20000000ULL);   /* 20 ms, bounded by 1 s */
+        slogf("3DSCAP CORE probe core=1 created=%s ran=%s waited_ms=%lu -> workers on %s",
+              tp ? "yes" : "no", s_core_probe ? "yes" : "no",
+              (unsigned long)(now_ms() - t0), s_core_probe ? "core 1" : "default core (core 1 unusable)");
+        if (s_core_probe) wcore = 1;
+    } else {
+        slogf("3DSCAP CORE module_core=0 workers on default core");
+    }
+    log_flush();
+
+    Thread t_cap = create_logged("capture", capture_thread, 8192, cap_prio, wcore, false);
     if (!t_cap && wcore != -2)
-        t_cap = threadCreate(capture_thread, NULL, 8192, cap_prio, -2, false);
+        t_cap = create_logged("capture", capture_thread, 8192, cap_prio, -2, false);
     Thread t_enc = NULL;
     if (g.cfg.encode_core != -2) {
-        /* encode_core=N (review pass 2, default off). Core 1 is the
-         * system core: run there at the lowest priority so system
-         * services always win. A core the exheader does not allow
-         * (the default CXI allows core 0 only) makes threadCreate
-         * fail, and we fall back to the default placement. */
-        int prio = g.cfg.encode_core == 1 ? 0x3F
-                 : g.cfg.encode_prio_low ? 0x3E : base_prio - 4;
-        t_enc = threadCreate(encode_thread, NULL, 16384, prio, g.cfg.encode_core, false);
-        slogf("3DSCAP CORE thread=encode requested=%d prio=0x%02X result=%s",
-              g.cfg.encode_core, prio, t_enc ? "OK" : "FAILED fallback=default");
+        /* encode_core=N (default off): an explicit core. Core 1 runs
+         * at the lowest priority so system services always win. A
+         * core the exheader does not allow makes threadCreate fail
+         * and we fall back below. */
+        int prio = g.cfg.encode_core == 1 ? PRIO_ENC_CORE1 : enc_prio;
+        t_enc = create_logged("encode", encode_thread, 16384, prio, g.cfg.encode_core, false);
     }
-    if (!t_enc && wcore != -2) {
-        int prio = g.cfg.encode_prio_low ? 0x3E : base_prio - 4;
-        t_enc = threadCreate(encode_thread, NULL, 16384, prio, wcore, false);
-    }
-    if (!t_enc) {
-        /* encode_prio=low: below a typical app main thread (0x30), so
-         * on core 0 the encoder only ever gets time the foreground
-         * app/HOME Menu is not using. Default keeps 0x2C. */
-        int prio = g.cfg.encode_prio_low ? 0x3E : base_prio - 4;
-        t_enc = threadCreate(encode_thread, NULL, 16384, prio, wcore, false);
-        if (!t_enc) t_enc = threadCreate(encode_thread, NULL, 16384, prio, -2, false);
-        if (g.cfg.encode_prio_low)
-            slogf("3DSCAP CORE thread=encode prio=0x%02X result=%s",
-                  prio, t_enc ? "OK" : "FAILED");
-    }
-    Thread t_net = threadCreate(network_thread, NULL, 8192, net_prio, wcore, false);
+    if (!t_enc)
+        t_enc = create_logged("encode", encode_thread, 16384, enc_prio, wcore, false);
+    if (!t_enc && wcore != -2)
+        t_enc = create_logged("encode", encode_thread, 16384, enc_prio, -2, false);
+    Thread t_net = create_logged("network", network_thread, 8192, net_prio, wcore, false);
     int workers_on_core1 = t_net != NULL && wcore == 1;
     if (!t_net && wcore != -2)
-        t_net = threadCreate(network_thread, NULL, 8192, net_prio, -2, false);
-    slogf("3DSCAP CORE module_core=%d main_core=%d", g.cfg.module_core,
-          (int)svcGetProcessorID());
+        t_net = create_logged("network", network_thread, 8192, net_prio, -2, false);
+    slogf("3DSCAP CORE module_core=%d placed_on_core1=%s", g.cfg.module_core,
+          workers_on_core1 ? "yes" : "no");
     if (g.cfg.worker_core == 1 || g.cfg.poll_relax)
         slogf("3DSCAP CORE workers requested_core=%d net_on_core1=%s cap_prio=0x%02X net_prio=0x%02X",
               g.cfg.worker_core, workers_on_core1 ? "yes" : "no fallback=default",
               cap_prio, net_prio);
-    Thread t_watch = threadCreate(shutdown_watch_thread, NULL, 8192, base_prio + 4, wcore, false);
-    if (!t_watch)
-        t_watch = threadCreate(shutdown_watch_thread, NULL, 8192, base_prio + 4, -2, false);
+    Thread t_watch = create_logged("shutdown_watch", shutdown_watch_thread, 8192, PRIO_WATCH, wcore, false);
+    if (!t_watch && wcore != -2)
+        t_watch = create_logged("shutdown_watch", shutdown_watch_thread, 8192, PRIO_WATCH, -2, false);
+    log_flush();
     if (!t_cap || !t_enc || !t_net || !t_watch) {
         slogf("3DSCAP SELFTEST result=INERT reason=thread-create");
         log_flush();
@@ -893,8 +925,8 @@ int main(void) {
           (unsigned long)sysinit_heap_used(), (unsigned long)g_sysinit.heap_size,
           (unsigned long)sysinit_commit_free());
     if (g.cfg.sleep_pause &&
-        !threadCreate(sleep_watch_thread, NULL, 4096, base_prio + 4, wcore, true) &&
-        !threadCreate(sleep_watch_thread, NULL, 4096, base_prio + 4, -2, true))
+        !create_logged("sleep_watch", sleep_watch_thread, 4096, PRIO_WATCH, wcore, true) &&
+        !(wcore != -2 && create_logged("sleep_watch", sleep_watch_thread, 4096, PRIO_WATCH, -2, true)))
         slogf("3DSCAP SLEEP watch=off reason=thread-create");
     if (fb_live)
         slogf("3DSCAP SELFTEST result=PASS reason=fb-capture");
