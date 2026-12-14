@@ -8,9 +8,8 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-EXPECTED_REMOVED = {"AffinityMask : 1"}
+EXPECTED_REMOVED = set()   # round 5: both run on core 1 (AffinityMask 3)
 EXPECTED_ADDED = {
-    "AffinityMask : 3",
     "CanAccessCore2 : true",
     "MemoryMapping :",
     "- 0x1F000000 - 0x1F5FFFFF:r",

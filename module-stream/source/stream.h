@@ -77,6 +77,9 @@ struct Config {
     int transition_quiet_ms; /* transition_quiet_ms=0..5000, default 0 (off):
                           * a screen change on either screen holds BOTH
                           * screens (no register or pixel reads) this long */
+    /* Round 5 (Black 2 boots slowly / hangs with the module running): */
+    int module_core;     /* module_core=1 (default: system core) | 0 (old: the app core) */
+    int heartbeat_ms;    /* heartbeat_ms=250..5000, default 1000 (was 250) */
     int source_sd;       /* 1 if config.txt was read */
 };
 

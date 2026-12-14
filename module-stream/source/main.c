@@ -239,12 +239,13 @@ static void config_defaults(struct Config *c) {
     c->capture_eye = 0; c->fb_select = FBSEL_OWN;
     c->sleep_pause = 0; c->encode_core = -2;
     c->fb_cache = 0; c->fb_snapshot = 0;
-    c->fb_gpu_guard = 0; c->encode_prio_low = 0; c->jpeg_fast = 0;
+    c->fb_gpu_guard = 0; c->encode_prio_low = 1; c->jpeg_fast = 0;   /* encode_prio low by default since round 5 */
     c->fb_burst = 0; c->cpu_budget_pct = 25;
-    c->heartbeat = 1; c->poll_relax = 0; c->worker_core = -2;
+    c->heartbeat = 1; c->poll_relax = 1; c->worker_core = -2;   /* poll_relax on by default since round 5 */
     c->bottom_floor_fps = 5;   /* was 0 (2 in the examples): the bottom view stalled in Witness */
     c->legacy_appinit = 0; c->heap_greedy = 0;
-    c->soc_buffer_kb = 256; c->send_timeout_ms = 250; c->transition_quiet_ms = 0;
+    c->soc_buffer_kb = 256; c->send_timeout_ms = 250; c->transition_quiet_ms = 2000;
+    c->module_core = 1; c->heartbeat_ms = 1000;
 }
 
 static void config_load(struct Config *c) {
@@ -426,6 +427,14 @@ static void config_load(struct Config *c) {
             if (parse_int_strict(val, &v) && v >= 0 && v <= 10)
                 c->bottom_floor_fps = (int)v;
             else warnf(lineno, "bottom_floor_fps", "bad-value");
+        } else if (!strcasecmp(key, "module_core")) {
+            if (parse_int_strict(val, &v) && (v == 0 || v == 1))
+                c->module_core = (int)v;
+            else warnf(lineno, "module_core", "bad-value");
+        } else if (!strcasecmp(key, "heartbeat_ms")) {
+            if (parse_int_strict(val, &v) && v >= 250 && v <= 5000)
+                c->heartbeat_ms = (int)v;
+            else warnf(lineno, "heartbeat_ms", "bad-value");
         } else if (!strcasecmp(key, "soc_buffer_kb")) {
             if (parse_int_strict(val, &v) && v >= 64 && v <= 256 && (v % 4) == 0)
                 c->soc_buffer_kb = (int)v;
@@ -705,8 +714,9 @@ int main(void) {
 
     /* Start-up the sysmodule way (sysinit.c): no APT, no HID, a fixed
      * heap instead of every free byte of the shared BASE budget. */
-    slogf("3DSCAP CONFIG3 soc_buffer_kb=%d send_timeout_ms=%d transition_quiet_ms=%d",
-          g.cfg.soc_buffer_kb, g.cfg.send_timeout_ms, g.cfg.transition_quiet_ms);
+    slogf("3DSCAP CONFIG3 soc_buffer_kb=%d send_timeout_ms=%d transition_quiet_ms=%d module_core=%d heartbeat_ms=%d",
+          g.cfg.soc_buffer_kb, g.cfg.send_timeout_ms, g.cfg.transition_quiet_ms,
+          g.cfg.module_core, g.cfg.heartbeat_ms);
     slogf("3DSCAP SYSINIT appinit=srv,fs,sdmc apt=off hid=off heap=%lu linear=%lu commit_free_at_start=%lu commit_free_now=%lu reslimit=%s legacy_appinit=%s heap_greedy=%s",
           (unsigned long)g_sysinit.heap_size, (unsigned long)g_sysinit.linear_size,
           (unsigned long)g_sysinit.commit_free_at_start,
@@ -809,7 +819,10 @@ int main(void) {
     /* worker_core=1 (round 2, default off): workers on core 1, away
      * from the app's core 0. Needs the -ext CXI (AffinityMask 3); on
      * the default CXI threadCreate fails and we fall back. */
-    int wcore = g.cfg.worker_core == 1 ? 1 : -2;
+    /* Round 5: every module thread on module_core (default 1, the
+     * system core where sysmodules belong; 0 = the old placement on the
+     * game's main core). worker_core=1 is the same as module_core=1. */
+    int wcore = g.cfg.worker_core == 1 ? 1 : g.cfg.module_core;
     Thread t_cap = threadCreate(capture_thread, NULL, 8192, cap_prio, wcore, false);
     if (!t_cap && wcore != -2)
         t_cap = threadCreate(capture_thread, NULL, 8192, cap_prio, -2, false);
@@ -835,7 +848,8 @@ int main(void) {
          * on core 0 the encoder only ever gets time the foreground
          * app/HOME Menu is not using. Default keeps 0x2C. */
         int prio = g.cfg.encode_prio_low ? 0x3E : base_prio - 4;
-        t_enc = threadCreate(encode_thread, NULL, 16384, prio, -2, false);
+        t_enc = threadCreate(encode_thread, NULL, 16384, prio, wcore, false);
+        if (!t_enc) t_enc = threadCreate(encode_thread, NULL, 16384, prio, -2, false);
         if (g.cfg.encode_prio_low)
             slogf("3DSCAP CORE thread=encode prio=0x%02X result=%s",
                   prio, t_enc ? "OK" : "FAILED");
@@ -844,11 +858,15 @@ int main(void) {
     int workers_on_core1 = t_net != NULL && wcore == 1;
     if (!t_net && wcore != -2)
         t_net = threadCreate(network_thread, NULL, 8192, net_prio, -2, false);
+    slogf("3DSCAP CORE module_core=%d main_core=%d", g.cfg.module_core,
+          (int)svcGetProcessorID());
     if (g.cfg.worker_core == 1 || g.cfg.poll_relax)
         slogf("3DSCAP CORE workers requested_core=%d net_on_core1=%s cap_prio=0x%02X net_prio=0x%02X",
               g.cfg.worker_core, workers_on_core1 ? "yes" : "no fallback=default",
               cap_prio, net_prio);
-    Thread t_watch = threadCreate(shutdown_watch_thread, NULL, 8192, base_prio + 4, -2, false);
+    Thread t_watch = threadCreate(shutdown_watch_thread, NULL, 8192, base_prio + 4, wcore, false);
+    if (!t_watch)
+        t_watch = threadCreate(shutdown_watch_thread, NULL, 8192, base_prio + 4, -2, false);
     if (!t_cap || !t_enc || !t_net || !t_watch) {
         slogf("3DSCAP SELFTEST result=INERT reason=thread-create");
         log_flush();
@@ -875,6 +893,7 @@ int main(void) {
           (unsigned long)sysinit_heap_used(), (unsigned long)g_sysinit.heap_size,
           (unsigned long)sysinit_commit_free());
     if (g.cfg.sleep_pause &&
+        !threadCreate(sleep_watch_thread, NULL, 4096, base_prio + 4, wcore, true) &&
         !threadCreate(sleep_watch_thread, NULL, 4096, base_prio + 4, -2, true))
         slogf("3DSCAP SLEEP watch=off reason=thread-create");
     if (fb_live)
@@ -891,6 +910,7 @@ int main(void) {
      * the check at the bottom of this loop is its consumer. */
     uint32_t stats_accum_ms = 0;
     int sub_tick = 0;
+    int hb_accum_ms = 0;
     for (;;) {
         /* 125 ms steps: the log is flushed as soon as anything is in
          * it (a hard freeze loses at most ~125 ms of lines); a HB line
@@ -900,7 +920,9 @@ int main(void) {
         svcSleepThread(125000000ULL);  /* 125 ms */
         HB(HB_MAIN, HBS_MAIN_FLUSH);
         sub_tick++;
-        if (g.cfg.heartbeat && (sub_tick & 1) == 0) {
+        hb_accum_ms += 125;
+        if (g.cfg.heartbeat && hb_accum_ms >= g.cfg.heartbeat_ms) {
+            hb_accum_ms = 0;
             uint32_t fbf = 0, patf = 0;
             capture_counters(&fbf, &patf);
             slogf("3DSCAP HB t=%lu main=%lu cap=%s/%lu enc=%s/%lu net=%s/%lu srv=%s/%lu client=%d fb=%lu pat=%lu rung=%s",

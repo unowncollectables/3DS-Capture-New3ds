@@ -18,9 +18,13 @@ Option:
   EnableCompress          : false
 
 AccessControlInfo:
-  IdealProcessor                : 0
-  AffinityMask                  : 1
-  Priority                      : 30
+  # Round 5: the module lives on core 1, the SYSTEM core, like other
+  # sysmodules -- never on core 0, the game's main core (Black 2 booted
+  # slowly/hung with the module's threads on core 0). AffinityMask 3
+  # still allows module_core=0 (the old placement) from config.txt.
+  IdealProcessor                : 1
+  AffinityMask                  : 3
+  Priority                      : 48
   DisableDebug                  : false
   EnableForceDebug              : false
   CanWriteSharedPage            : false
@@ -57,6 +61,7 @@ AccessControlInfo:
     DuplicateHandle: 39
     ExitProcess: 3
     ExitThread: 9
+    GetProcessorID: 17
     GetProcessId: 53
     GetResourceLimit: 56
     GetResourceLimitLimitValues: 57
