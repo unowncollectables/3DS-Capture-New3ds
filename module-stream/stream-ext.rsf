@@ -10,6 +10,9 @@
 #   + gsp::Gpu                 fb_method=gsp (ImportDisplayCaptureInfo
 #                              only; the GPU right is never taken)
 #   + ptm:u                    sleep_pause=on (GetShellState only)
+#   + SVC FlushProcessDataCache fb_cache=flush (clean+invalidate of
+#                              our own view only; never called unless
+#                              the VRAM window above is detected)
 #   + MemoryMapping VRAM :r    fb_method=vram / gsp pixel reads through
 #                              the kernel-enforced READ-ONLY static
 #                              window 0x1F000000 (probe2-map.rsf's line)
@@ -78,6 +81,7 @@ AccessControlInfo:
     DuplicateHandle: 39
     ExitProcess: 3
     ExitThread: 9
+    FlushProcessDataCache: 84
     GetProcessId: 53
     GetSystemInfo: 42
     GetSystemTick: 40

@@ -16,6 +16,7 @@ EXPECTED_ADDED = {
     "- 0x1F000000 - 0x1F5FFFFF:r",
     '- "gsp::Gpu"',
     '- "ptm:u"',
+    "FlushProcessDataCache : 84",
 }
 
 
