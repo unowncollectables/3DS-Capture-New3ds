@@ -23,11 +23,12 @@ sys.path.insert(0, HERE)
 import session_triage as ST  # noqa: E402
 
 def _first_existing(*paths):
-    """First path that exists, else the last (so the error names it)."""
+    """First path that exists, else the first (the repo location the
+    copy hint points at)."""
     for p in paths:
         if os.path.exists(p):
             return p
-    return paths[-1]
+    return paths[0]
 
 
 # Repository layout first (tools/fixtures/), then the original lane layout.
