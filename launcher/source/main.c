@@ -137,7 +137,7 @@ static const char *probe_summary(const Probe *p, char *buf, size_t n) {
 }
 
 /* ---------------- UI ------------------------------------------------ */
-static void draw(const char *status_line, const char *last_action,
+static void draw(const char *last_action,
                  Result last_rc, int have_rc, const Probe *p) {
     char summary[128];
     printf("\x1b[2J\x1b[H");
@@ -206,11 +206,12 @@ int main(void) {
                  "pm:app init FAILED - Start/Stop will not work (see Result)");
 
     int dirty = 1;
+    int exit_by_start = 0;
     while (aptMainLoop()) {
         hidScanInput();
         u32 down = hidKeysDown();
 
-        if (down & KEY_START) break;
+        if (down & KEY_START) { exit_by_start = 1; break; }
 
         if (down & KEY_A) {
             if (R_FAILED(pm_rc)) {
@@ -275,7 +276,7 @@ int main(void) {
         }
 
         if (dirty) {
-            draw("unused", last_action, last_rc, have_rc, &probe);
+            draw(last_action, last_rc, have_rc, &probe);
             dirty = 0;
         }
         gfxFlushBuffers();
@@ -283,7 +284,10 @@ int main(void) {
         gspWaitForVBlank();
     }
 
-    llog_note("LAUNCHER EXIT via START (clean)");
+    /* aptMainLoop() returning false (HOME -> close, power off) also
+     * lands here, so name the exit honestly. */
+    llog_note(exit_by_start ? "LAUNCHER EXIT via START (clean)"
+                            : "LAUNCHER EXIT via system close (clean)");
     if (ownLog) fclose(ownLog);
     if (R_SUCCEEDED(pm_rc)) pmAppExit();
     gfxExit();
