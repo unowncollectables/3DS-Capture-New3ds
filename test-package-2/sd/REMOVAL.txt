@@ -1,0 +1,3 @@
+# extra-allowed: 3ds/witnesscast-spike2-full/spike2.log
+3ds/witnesscast-spike2-full/witnesscast-spike2-full.3dsx
+3ds/witnesscast-spike2-full/spike2.log

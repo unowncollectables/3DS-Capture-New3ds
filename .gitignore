@@ -1,0 +1,15 @@
+# Built artifacts are never committed — releases are built from source.
+*.cxi
+*.cia
+*.3dsx
+*.elf
+*.smdh
+*.o
+*.d
+*.lst
+*.map
+build/
+build-out/
+__pycache__/
+# Test-package payloads are assembled and verified locally, not stored.
+*.zip

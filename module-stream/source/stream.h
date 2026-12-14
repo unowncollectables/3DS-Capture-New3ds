@@ -1,0 +1,134 @@
+/* stream.h -- shared state for the streaming module.
+ *
+ * Memory accounting (see STREAM-IMPL.md): this build follows the
+ * PROTOCOL.md SS3.3 arena table, NOT the ARCHITECTURE.md SS3 map.
+ * All buffers below are static, allocated once, never resized; there
+ * is no per-frame heap allocation (libjpeg's internal pools are the
+ * one exception, bounded by the SS3.3 "encoder workspace" line).
+ */
+#ifndef STREAM_H
+#define STREAM_H
+
+#include <3ds.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/* ---- PROTOCOL SS3.3 arena sizes ---- */
+#define SLICE_BUF_BYTES     38400u    /* 400 x 32 x RGB888 */
+#define STAGING_BYTES       163840u   /* MAX_PAYLOAD */
+#define SEND_RING_BYTES     262144u
+#define LOG_RING_BYTES      16384u
+#define MAX_PAYLOAD         163840u
+#define SOC_CTX_BYTES       0x80000u  /* soc:U context, service-owned */
+
+/* ---- config (ARCHITECTURE SS5 keys/defaults) ---- */
+struct Config {
+    int port;            /* default 39733 */
+    int fps_cap;         /* default 30 */
+    int jpeg_quality;    /* default 75 (ARCHITECTURE SS5) */
+    int screens;         /* 0=top, 1=bottom, 2=both; default 0 (top) */
+    int log_on;          /* default on */
+    int discovery_on;    /* default on */
+    int ladder_variant;  /* enum LadderVariant; default pinned (S5) */
+    int source_sd;       /* 1 if config.txt was read */
+};
+
+/* ---- ladder + governor (PROTOCOL SS5.2; pure logic in governor.*) ---- */
+#include "governor.h"
+
+struct Job {
+    int screen;
+    uint32_t counter;      /* consumed at capture-begin (SS2.5) */
+    uint32_t tick_ms;      /* capture_tick_ms */
+    int drop_before;
+    int quality;
+    int half;              /* 1 = half-res rung (amendment SS3/SS4) */
+    int top_interval_ms;   /* for the SS3.4 deadline rule */
+};
+
+struct Shared {
+    struct Config cfg;
+
+    /* static arena (PROTOCOL SS3.3) */
+    uint8_t slice_buf[2][SLICE_BUF_BYTES];
+    uint8_t staging[STAGING_BYTES];
+    uint8_t send_ring[SEND_RING_BYTES];
+    uint8_t log_ring[LOG_RING_BYTES];
+
+    /* send ring state (byte ring + packet-length queue, SS3.3/SS5.4) */
+    LightLock ring_lock;
+    uint32_t ring_head, ring_tail, ring_used;
+    uint32_t pkt_len[16];
+    uint64_t pkt_enq_tick[16];   /* enqueue tick per slot: send latency */
+    int pkt_head, pkt_tail, pkt_count;
+
+    /* log ring state */
+    LightLock log_lock;
+    uint32_t log_head, log_tail, log_used;
+    uint32_t log_dropped;            /* records lost, all paths (S6-LOG) */
+    uint32_t log_lost_bytes;         /* bytes lost, all paths (S6-LOG) */
+    uint64_t log_written_bytes;      /* bytes the SD sink confirmed */
+    volatile int log_write_failed;   /* SD log sink died; ring-only now */
+
+    /* session / streaming state */
+    volatile int client_connected;
+    volatile int shutdown_req;
+    volatile int inert;              /* ARCHITECTURE SS7 parked state */
+    volatile int net_listening;
+    volatile int soc_ready_ms;       /* -1 until soc up */
+
+    /* per-screen counters, consumed at capture-begin (SS2.5) */
+    uint32_t counter[2];
+    volatile int drop_pending[2];
+    volatile int cfg_changed_pending[2];
+
+    /* governor (PROTOCOL SS5.3), supervisor-owned except busy ticks */
+    struct GovState gov;
+    LightLock stats_lock;
+    uint64_t busy_ticks_sub[2];      /* [0]=prev 500ms, [1]=cur 500ms */
+    uint32_t frames_ok, frames_dropped;
+    uint32_t queue_drops_total, aborts_total;
+    uint32_t queue_drops_win, aborts_win;   /* trailing-1s, supervisor-kept */
+    uint32_t enc_ms_sum, enc_frames;        /* encode-time telemetry */
+    uint32_t send_lat_sum_ms, send_lat_cnt; /* completed sends, cur tick */
+
+    /* encode job handoff: Capture -> Encode */
+    LightEvent job_event;
+    LightLock job_lock;
+    struct Job job;
+    volatile int job_pending;
+    volatile int encode_busy;
+
+    uint64_t boot_tick;
+};
+
+extern struct Shared g;
+
+/* time helpers (main.c) */
+uint32_t now_ms(void);
+uint64_t now_tick(void);
+
+/* log (main.c): RAM ring, flushed by Supervisor only (ARCH SS2.1) */
+void slogf(const char *fmt, ...);
+void log_flush(void);
+
+/* governor current-rung accessors (main.c) */
+int gov_top_fps(void);
+int gov_quality(void);
+int gov_bottom_fps(void);
+int gov_half_res(void);              /* current rung's scale (S5) */
+const char *gov_label(int idx);      /* current variant's rung label */
+void gov_on_connect(void);           /* PROTOCOL SS5.5: start at R2 */
+
+/* encode.c */
+void encode_thread(void *arg);
+void capture_thread(void *arg);
+/* net.c */
+void network_thread(void *arg);
+int  ring_enqueue_packet(const uint8_t *hdr, uint32_t hdr_len,
+                         const uint8_t *payload, uint32_t payload_len);
+void ring_clear(void);
+void send_stream_end(void);
+
+#endif

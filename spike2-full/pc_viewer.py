@@ -1,0 +1,461 @@
+#!/usr/bin/env python3
+"""witnesscast-spike2-full PC viewer -- WCF2 (PROTOCOL.md, normative).
+
+Data: TCP 39733, 32-byte header + one complete baseline JPEG per frame
+per screen. Wire image is already UPRIGHT RGB-origin (console did the
+de-rotation / BGR->RGB conversion); the viewer decodes JPEG with Pillow
+(allowed for this standalone viewer) and displays it as-is -- no
+rotation, no channel swap (PROTOCOL S4).
+
+Discovery: UDP 39734 probe "WCFP?" + 4-byte nonce -> response "WCFP!" +
+nonce echo + u16 LE TCP port + u8 version (== 2).
+
+Validation (PROTOCOL S2.6, in order): magic, version, header_len,
+screen/dims, slice_index==0, colour_format==0, payload_len bounds /
+STREAM_END rule. A header-rule failure = desync: close the connection.
+A CRC mismatch only: discard that frame, count it corrupt, continue
+(framing stays intact). A JPEG decode failure likewise discards+counts.
+
+Usage: pc_viewer.py <console-ip> | --probe [ip] | --selftest
+"""
+import io, socket, struct, sys, threading, time, zlib
+
+try:
+    from PIL import Image
+except ImportError:
+    Image = None
+
+TCP_PORT = 39733
+UDP_PORT = 39734
+MAX_PAYLOAD = 163840
+HDR = struct.Struct("<4sBBBBIBBBBHHIII")  # 32 bytes, PROTOCOL S2.3
+assert HDR.size == 32
+SCREENS = {0: ("top", 400, 240), 1: ("bottom", 320, 240)}
+# Half-res amendment (PROTOCOL-AMENDMENT-HALFRES.md S4): the only other
+# legal (screen, w, h) triples; scale is derived from w/h and RES_HALF
+# (flags bit 3) MUST be set iff the frame is half-res.
+HALF_SCREENS = {0: ("top", 200, 120), 1: ("bottom", 160, 120)}
+FLAG_DROP_BEFORE, FLAG_CONFIG_CHANGED, FLAG_STREAM_END = 1, 2, 4
+FLAG_RES_HALF = 8
+QUALITY = 70
+
+def is_half_res(screen_id, w, h):
+    return (w, h) == HALF_SCREENS[screen_id][1:]
+
+def resolution_label(screen_id, w, h):
+    """Honest UI label (amendment S7.2): a half-res frame is NEVER
+    presented as native; it is named with its true size and the
+    native display size it is upscaled to."""
+    name, nw, nh = SCREENS[screen_id]
+    if is_half_res(screen_id, w, h):
+        return f"{name} {w}x{h} half-res (upscaled to {nw}x{nh})"
+    return f"{name} {w}x{h} native"
+
+def upscale_to_display(rgb, screen_id, w, h):
+    """Display-only upscale of a half-res frame to the screen's native
+    display size with BILINEAR interpolation (amendment S7.1); full-res
+    frames pass through unchanged. Returns (rgb, w, h) for display.
+    The decoded frame itself is never altered or re-encoded."""
+    if not is_half_res(screen_id, w, h):
+        return rgb, w, h
+    if Image is None: raise RuntimeError("Pillow required for the WCF2 viewer")
+    name, nw, nh = SCREENS[screen_id]
+    img = Image.frombytes("RGB", (w, h), rgb).resize((nw, nh), Image.BILINEAR)
+    return img.tobytes(), nw, nh
+
+class DesyncError(ValueError):
+    """Header validation rules 1-6 failed: stream is desynchronised (S2.6)."""
+
+def crc32(b):
+    return zlib.crc32(b) & 0xFFFFFFFF
+
+def build_header(screen_id, counter, payload, tick_ms=0, flags=0, quality=QUALITY,
+                 dims=None):
+    if dims is None:
+        name, w, h = SCREENS[screen_id]
+    else:
+        w, h = dims
+        if is_half_res(screen_id, w, h): flags |= FLAG_RES_HALF
+    slice_count = 4 if is_half_res(screen_id, w, h) else 8
+    return HDR.pack(b"WCF2", 2, 32, screen_id, flags, counter,
+                    0, slice_count, quality, 0, w, h, len(payload), tick_ms, crc32(payload))
+
+def parse_header(hdr_bytes):
+    (magic, version, header_len, screen_id, flags, counter, slice_index,
+     slice_count, quality, colour_format, w, h, payload_len, tick_ms,
+     payload_crc) = HDR.unpack(hdr_bytes)
+    if magic != b"WCF2": raise DesyncError(f"bad magic {magic!r}")
+    if version != 2: raise DesyncError(f"bad version {version}")
+    if header_len != 32: raise DesyncError(f"bad header_len {header_len}")
+    if screen_id not in SCREENS: raise DesyncError(f"bad screen_id {screen_id}")
+    name, ew, eh = SCREENS[screen_id]
+    legal = [(ew, eh), HALF_SCREENS[screen_id][1:]]
+    if (w, h) not in legal: raise DesyncError(f"{name} dims {w}x{h} not in legal {legal}")
+    half = is_half_res(screen_id, w, h)
+    if bool(flags & FLAG_RES_HALF) != half:
+        raise DesyncError(f"RES_HALF flag inconsistent with dims {w}x{h}")
+    exp_slices = 4 if half else 8
+    if slice_count != exp_slices:
+        raise DesyncError(f"slice_count {slice_count} != {exp_slices} for {w}x{h}")
+    if slice_index != 0: raise DesyncError(f"slice_index {slice_index} != 0")
+    if colour_format != 0: raise DesyncError(f"colour_format {colour_format} != 0")
+    if payload_len > MAX_PAYLOAD: raise DesyncError(f"payload_len {payload_len} > {MAX_PAYLOAD}")
+    if payload_len == 0 and not (flags & FLAG_STREAM_END):
+        raise DesyncError("payload_len==0 without STREAM_END")
+    return dict(screen_id=screen_id, screen=name, flags=flags, counter=counter,
+                slice_count=slice_count, quality=quality, width=w, height=h,
+                half_res=half, resolution_label=resolution_label(screen_id, w, h),
+                payload_len=payload_len, tick_ms=tick_ms, payload_crc=payload_crc)
+
+def recv_exact(sock, n):
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk: raise ConnectionError("peer closed")
+        buf += chunk
+    return bytes(buf)
+
+def read_frame(sock):
+    """Read one packet. Returns (header, payload) for a good frame,
+    (header, None) for a CRC-corrupt frame (discarded per S2.6, framing
+    intact), or a STREAM_END header with payload b''. Raises DesyncError
+    on header-rule failure, ConnectionError on EOF."""
+    hdr = parse_header(recv_exact(sock, 32))
+    if hdr["payload_len"] == 0:  # STREAM_END (validated in parse_header)
+        # F-P1 (lane S5-VIEWER-CHAIN case 9b; the Witness fixed this
+        # class as F-W1): a len-0 payload's CRC is crc32(b"") == 0.
+        # A STREAM_END carrying any other CRC is forged/corrupt --
+        # return it as a corrupt packet (payload None), never as a
+        # genuine console end.
+        if hdr["payload_crc"] != crc32(b""):
+            return hdr, None
+        return hdr, b""
+    payload = recv_exact(sock, hdr["payload_len"])
+    if crc32(payload) != hdr["payload_crc"]:
+        return hdr, None
+    return hdr, payload
+
+def account_counter(last_counters, dropped, hdr, corrupt=False):
+    """Per-screen counter-gap accounting for the live view (F-P2;
+    matches wcapture.CaptureCore._note_packet exactly).
+
+    last_counters / dropped are dicts keyed by screen_id, mutated in
+    place. A CRC-corrupt packet ARRIVED (framing intact), so its
+    counter is spent: it advances last_counters with no gap counted
+    (the corrupt count already names it; counting a gap too would
+    invent a phantom drop). A good packet whose counter jumps ahead
+    adds (counter - last - 1) mod 2**32 to dropped, unless that gap
+    exceeds 2**31, which is a counter reset / fresh sender reusing
+    counters, not a drop avalanche. STREAM_END spends no counter."""
+    if hdr["flags"] & FLAG_STREAM_END:
+        return
+    sid = hdr["screen_id"]
+    if corrupt:
+        last_counters[sid] = hdr["counter"]
+        return
+    last = last_counters.get(sid)
+    if last is not None:
+        gap = (hdr["counter"] - last - 1) & 0xFFFFFFFF
+        if gap <= 0x7FFFFFFF:
+            dropped[sid] = dropped.get(sid, 0) + gap
+        # else: counter reset / desync of the counter itself
+    last_counters[sid] = hdr["counter"]
+
+def decode_jpeg(payload, w, h):
+    """Decode one payload with Pillow; returns RGB bytes or None."""
+    if Image is None: raise RuntimeError("Pillow required for the WCF2 viewer")
+    if payload[:2] != b"\xff\xd8" or payload[-2:] != b"\xff\xd9": return None
+    try:
+        img = Image.open(io.BytesIO(payload))
+        img.load()
+    except Exception:
+        return None
+    if img.size != (w, h): return None
+    return img.convert("RGB").tobytes()
+
+# ---------------- discovery (PROTOCOL S6) ----------------
+def probe(ip, timeout=1.0):
+    """Send one WCFP? probe; return (tcp_port, version) or None."""
+    nonce = struct.pack("<I", 0x5A17C0DE)
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(timeout)
+    try:
+        s.sendto(b"WCFP?" + nonce, (ip, UDP_PORT))
+        data, _ = s.recvfrom(64)
+    except OSError:
+        return None
+    finally:
+        s.close()
+    if len(data) != 12 or data[:5] != b"WCFP!" or data[5:9] != nonce: return None
+    port, version = struct.unpack("<HB", data[9:12])
+    return port, version
+
+# ---------------- live view ----------------
+def view(ip):
+    import tkinter as tk
+    port = TCP_PORT
+    found = probe(ip)
+    if found: port = found[0]
+    sock = socket.create_connection((ip, port), timeout=10)
+    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    root = tk.Tk(); root.title("witnesscast-spike2-full viewer (WCF2)")
+    labels = {}
+    for sid in (0, 1):
+        name, w, h = SCREENS[sid]
+        img = tk.PhotoImage(width=w * 2, height=h * 2)
+        lbl = tk.Label(root, image=img, text=name, compound="top")
+        lbl.pack(); labels[sid] = lbl
+    stats = {"n": {0: 0, 1: 0}, "corrupt": 0, "t": time.time(), "last": {},
+             "dropped": {0: 0, 1: 0}, "res": {}}
+    def ppm2(rgb, w, h):
+        rows = []
+        for y in range(h):
+            row = bytearray()
+            for x in range(w):
+                i = (y * w + x) * 3; row += rgb[i:i+3] * 2
+            rows.append(bytes(row))
+        return b"P6\n%d %d\n255\n" % (w * 2, h * 2) + b"".join(r * 2 for r in rows)
+    def loop2():
+        try:
+            hdr, payload = read_frame(sock)
+            # F-P2: account every packet's counter at intake (before
+            # decode, like wcapture._note_packet), so a lossy stream
+            # shows its drops instead of looking like a clean slow one.
+            account_counter(stats["last"], stats["dropped"], hdr,
+                            corrupt=(payload is None))
+            if payload is None:
+                stats["corrupt"] += 1
+            elif payload:
+                rgb = decode_jpeg(payload, hdr["width"], hdr["height"])
+                if rgb is None: stats["corrupt"] += 1
+                else:
+                    sid = hdr["screen_id"]
+                    # Half-res: upscale to native display size for
+                    # display only; the label always tells the truth.
+                    drgb, dw, dh = upscale_to_display(
+                        rgb, sid, hdr["width"], hdr["height"])
+                    new = tk.PhotoImage(data=ppm2(drgb, dw, dh))
+                    labels[sid].configure(image=new, text=hdr["resolution_label"])
+                    labels[sid].image = new
+                    stats["n"][sid] += 1
+                    stats["res"][sid] = hdr["resolution_label"]
+            now = time.time()
+            if now - stats["t"] >= 1.0:
+                dt = now - stats["t"]
+                res = "; ".join(stats["res"][s] for s in sorted(stats["res"])) or "no frames yet"
+                root.title(f"witnesscast-spike2-full {ip} -- top {stats['n'][0]/dt:.1f} fps "
+                           f"bottom {stats['n'][1]/dt:.1f} fps corrupt={stats['corrupt']} "
+                           f"dropped={stats['dropped']} "
+                           f"counters={stats['last']} res: {res}")
+                stats["n"] = {0: 0, 1: 0}; stats["t"] = now
+        except Exception as e:
+            root.title(f"witnesscast-spike2-full -- disconnected ({e})"); return
+        root.after(1, loop2)
+    root.after(1, loop2); root.mainloop()
+
+# ---------------- selftest ----------------
+def synthetic_rgb(screen_id, seq, dims=None):
+    """Upright RGB test image with large solid blocks (JPEG-friendly spot
+    pixels at block centres) mirroring the console patterns' palette."""
+    if dims is None:
+        name, w, h = SCREENS[screen_id]
+    else:
+        w, h = dims
+    img = Image.new("RGB", (w, h), (0, 0, 0))
+    px = img.load()
+    if screen_id == 0:
+        bars = [(255,255,255),(255,255,0),(0,255,255),(0,255,0),(255,0,255),(255,0,0),(0,0,255),(0,0,0)]
+        bw = w // 8
+        for i, c in enumerate(bars):
+            for x in range(i * bw, (i + 1) * bw):
+                for y in range(min(160, (h * 2) // 3)): px[x, y] = c
+    else:
+        stripes = [(128,0,255),(255,0,128),(0,128,255),(0,255,128),(128,255,0),(255,64,0)]
+        sh = h // 6
+        for i, c in enumerate(stripes):
+            for y in range(i * sh, (i + 1) * sh):
+                for x in range(w): px[x, y] = c
+        for x in range(w):
+            for y in list(range(4)) + list(range(h - 4, h)): px[x, y] = (255, 255, 0)
+        for y in range(h):
+            for x in list(range(4)) + list(range(w - 4, w)): px[x, y] = (255, 255, 0)
+    return img
+
+def encode_jpeg(img):
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=QUALITY, subsampling=2)  # 4:2:0 per PROTOCOL S4
+    return buf.getvalue()
+
+def selftest(pairs=10, corrupt_top_counter=5):
+    assert Image is not None, "Pillow required"
+    # PROTOCOL S2.7/S2.8 packing vectors first.
+    assert crc32(b"123456789") == 0xCBF43926
+    vec = HDR.pack(b"WCF2", 2, 32, 0, 0, 1, 0, 8, 80, 0, 400, 240, 9, 1000, crc32(b"123456789"))
+    assert vec.hex() == "574346320220000001000000000850009001f00009000000e80300002639f4cb", vec.hex()
+
+    srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 0)); srv.listen(1); port = srv.getsockname()[1]
+    def serve():
+        conn, _ = srv.accept()
+        tick = 1000
+        for seq in range(pairs):
+            for sid in (0, 1):
+                payload = encode_jpeg(synthetic_rgb(sid, seq))
+                flags = FLAG_CONFIG_CHANGED if seq == 0 else 0
+                wire = payload
+                if sid == 0 and seq == corrupt_top_counter:
+                    wire = bytearray(payload); wire[len(wire) // 2] ^= 0xFF; wire = bytes(wire)
+                    # header keeps the ORIGINAL payload's CRC -> CRC mismatch on receipt
+                conn.sendall(build_header(sid, seq, payload, tick, flags) + wire)
+                tick += 50
+        conn.close(); srv.close()
+    threading.Thread(target=serve, daemon=True).start()
+
+    cli = socket.create_connection(("127.0.0.1", port), timeout=5)
+    good = {0: [], 1: []}; corrupt = 0; decoded = {}
+    total_packets = pairs * 2
+    for _ in range(total_packets):
+        hdr, payload = read_frame(cli)   # the real receive path
+        if payload is None:
+            corrupt += 1
+            assert hdr["screen_id"] == 0 and hdr["counter"] == corrupt_top_counter, hdr
+            continue
+        rgb = decode_jpeg(payload, hdr["width"], hdr["height"])
+        assert rgb is not None, f"decode failed screen={hdr['screen_id']} counter={hdr['counter']}"
+        good[hdr["screen_id"]].append(hdr["counter"])
+        decoded[hdr["screen_id"]] = rgb
+    cli.close()
+
+    assert corrupt == 1, corrupt
+    exp_top = [s for s in range(pairs) if s != corrupt_top_counter]
+    assert good[0] == exp_top, good[0]          # advancing, one gap at the corrupt counter
+    assert good[1] == list(range(pairs)), good[1]  # advancing by exactly 1
+    gap_top = (good[0][-1] - good[0][0] + 1) - len(good[0])
+    assert gap_top == 1
+
+    def px(rgb, w, x, y):
+        i = (y * w + x) * 3; return tuple(rgb[i:i+3])
+    def close(c, exp, tol=14): return all(abs(a - b) <= tol for a, b in zip(c, exp))
+    top, bot = decoded[0], decoded[1]
+    checks = [("top(60,10)=yellow", close(px(top, 400, 60, 10), (255, 255, 0))),
+              ("top(10,10)=white", close(px(top, 400, 10, 10), (255, 255, 255))),
+              ("bottom(160,60)=pink", close(px(bot, 320, 160, 60), (255, 0, 128))),
+              ("bottom(160,10)=purple", close(px(bot, 320, 160, 10), (128, 0, 255))),
+              ("bottom(160,238)=yellow-border", close(px(bot, 320, 160, 238), (255, 255, 0)))]
+    for name, ok in checks: assert ok, (name,)
+
+    # ---- half-res phase (amendment S4/S7): legal half triples parse,
+    # decode at half size, upscale to native display size, and carry
+    # an honest label; every other triple / flag mismatch desyncs.
+    srv2 = socket.socket(); srv2.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv2.bind(("127.0.0.1", 0)); srv2.listen(1); port2 = srv2.getsockname()[1]
+    def serve2():
+        conn, _ = srv2.accept()
+        for seq in range(3):
+            for sid in (0, 1):
+                dims = HALF_SCREENS[sid][1:]
+                payload = encode_jpeg(synthetic_rgb(sid, seq, dims=dims))
+                conn.sendall(build_header(sid, seq, payload, 2000,
+                                          FLAG_CONFIG_CHANGED if seq == 0 else 0,
+                                          dims=dims) + payload)
+        conn.close(); srv2.close()
+    threading.Thread(target=serve2, daemon=True).start()
+    cli2 = socket.create_connection(("127.0.0.1", port2), timeout=5)
+    half_labels = {}
+    for _ in range(6):
+        hdr, payload = read_frame(cli2)
+        assert hdr["half_res"] and hdr["slice_count"] == 4, hdr
+        rgb = decode_jpeg(payload, hdr["width"], hdr["height"])
+        assert rgb is not None and len(rgb) == hdr["width"] * hdr["height"] * 3
+        drgb, dw, dh = upscale_to_display(rgb, hdr["screen_id"], hdr["width"], hdr["height"])
+        name, nw, nh = SCREENS[hdr["screen_id"]]
+        assert (dw, dh) == (nw, nh) and len(drgb) == nw * nh * 3
+        assert "half-res" in hdr["resolution_label"] and "upscaled" in hdr["resolution_label"], hdr
+        half_labels[hdr["screen_id"]] = hdr["resolution_label"]
+    cli2.close()
+    assert "native" in resolution_label(0, 400, 240)
+    def raw_hdr(sid, w, h, flags, sc=8):
+        return HDR.pack(b"WCF2", 2, 32, sid, flags, 0, 0, sc, QUALITY, 0, w, h, 4, 0, 0)
+    bad = [(0, 200, 120, 0, 4), (0, 400, 240, FLAG_RES_HALF, 8),
+           (1, 200, 120, FLAG_RES_HALF, 4), (0, 160, 120, FLAG_RES_HALF, 4),
+           (0, 100, 60, FLAG_RES_HALF, 2), (1, 320, 120, 0, 8),
+           (0, 200, 120, FLAG_RES_HALF, 8)]  # last: wrong slice_count
+    for sid, w, h, fl, sc in bad:
+        try:
+            parse_header(raw_hdr(sid, w, h, fl, sc)); assert False, (sid, w, h, fl, sc)
+        except DesyncError: pass
+
+    # ---- F-P1 regression (S5-VIEWER-CHAIN case 9b): a forged
+    # STREAM_END (CRC 0xDEADBEEF) must come back as a corrupt packet
+    # (payload None), never as a genuine end; the genuine END after
+    # it (CRC == crc32(b"") == 0) is still accepted, framing intact.
+    fp_a, fp_b = socket.socketpair()
+    fp_payload = b"abc"
+    fp_wire = build_header(0, 0, fp_payload, 3000, 0) + fp_payload
+    fp_forged = bytearray(build_header(0, 1, b"", 3000, FLAG_STREAM_END))
+    struct.pack_into("<I", fp_forged, 28, 0xDEADBEEF)
+    fp_genuine = build_header(0, 2, b"", 3000, FLAG_STREAM_END)
+    def fp_send():
+        fp_a.sendall(fp_wire + bytes(fp_forged) + fp_genuine); fp_a.close()
+    threading.Thread(target=fp_send, daemon=True).start()
+    fp_b.settimeout(5)
+    _h, fp_p1 = read_frame(fp_b); assert fp_p1 == fp_payload, fp_p1
+    _h, fp_p2 = read_frame(fp_b)
+    assert fp_p2 is None and (_h["flags"] & FLAG_STREAM_END), (_h, fp_p2)
+    _h, fp_p3 = read_frame(fp_b); assert fp_p3 == b"", fp_p3
+    fp_b.close()
+    fp1_checks = 3  # good frame ok, forged END rejected, genuine END ok
+
+    # ---- F-P2 regression (S5-VIEWER-CHAIN case 4b): the live
+    # view()'s own accounting (account_counter, called by view() at
+    # intake) reports the exact drop count for a known gap.
+    ac_last, ac_dropped = {}, {0: 0, 1: 0}
+    def ac_feed(sid, counter, corrupt=False):
+        account_counter(ac_last, ac_dropped,
+                        {"screen_id": sid, "counter": counter, "flags": 0},
+                        corrupt=corrupt)
+    for c in (0, 1, 2, 6, 7): ac_feed(0, c)   # counters 3,4,5 never arrive
+    for c in (0, 1): ac_feed(1, c)
+    assert ac_dropped == {0: 3, 1: 0}, ac_dropped   # exact gap: 3 dropped
+    ac_feed(0, 8, corrupt=True)   # corrupt packet spends its counter...
+    ac_feed(0, 9)                 # ...so no phantom gap for it
+    assert ac_dropped == {0: 3, 1: 0}, ac_dropped
+    # Counter reset / fresh sender (gap > 2**31) is not an avalanche,
+    # and a clean 2**32 wraparound counts no drops either.
+    rs_last, rs_dropped = {}, {0: 0, 1: 0}
+    for c in (10, 0):
+        account_counter(rs_last, rs_dropped,
+                        {"screen_id": 0, "counter": c, "flags": 0})
+    assert rs_dropped[0] == 0, rs_dropped
+    wr_last, wr_dropped = {}, {0: 0, 1: 0}
+    for c in (0xFFFFFFFE, 0xFFFFFFFF, 0, 1):
+        account_counter(wr_last, wr_dropped,
+                        {"screen_id": 0, "counter": c, "flags": 0})
+    assert wr_dropped[0] == 0, wr_dropped
+    fp2_checks = 4  # exact gap, corrupt-spends-counter, reset rule, wrap rule
+
+    import os
+    outdir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "build-out")
+    os.makedirs(outdir, exist_ok=True)
+    for sid, rgb in decoded.items():
+        name, w, h = SCREENS[sid]
+        open(os.path.join(outdir, f"selftest-{name}.ppm"), "wb").write(b"P6\n%d %d\n255\n" % (w, h) + rgb)
+    print(f"PASS selftest wcf2 packets={total_packets} header_parse=ok packing_vector=ok crc_vector=ok "
+          f"crc_corrupt_dropped={corrupt} (top counter {corrupt_top_counter}, no crash, framing intact) "
+          f"counters_top={good[0]} counters_bottom={good[1]} gap_top={gap_top} "
+          f"spot_pixels=" + ",".join(n for n, _ in checks) +
+          f" half_res=6_frames_ok labels={half_labels} malformed_rejected={len(bad)}"
+          f" f_p1_checks={fp1_checks} forged_end_rejected=1 genuine_end_ok=1"
+          f" f_p2_checks={fp2_checks} gap_dropped={ac_dropped}"
+          f" artifacts={outdir}/selftest-top.ppm,{outdir}/selftest-bottom.ppm")
+    return 0
+
+if __name__ == "__main__":
+    a = sys.argv[1:]
+    if a and a[0] == "--selftest": sys.exit(selftest())
+    elif a and a[0] == "--probe":
+        r = probe(a[1]) if len(a) > 1 else None
+        print(r if r else "not found (usage: --probe <console-ip> for a unicast WCFP? probe)")
+        sys.exit(0 if r else 1)
+    elif a: view(a[0])
+    else: print(__doc__); sys.exit(2)

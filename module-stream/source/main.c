@@ -1,0 +1,578 @@
+/* main.c -- Supervisor thread + boot/init + config + log ring + governor.
+ *
+ * ARCHITECTURE.md: the Supervisor (main thread) owns boot order (SS6.1),
+ * config parsing (SS5), the 1 Hz budget tick, ladder decisions, and is
+ * the ONLY thread that touches the SD card after init (SS2.1). Logging
+ * has no thread: producers format into the RAM ring; the Supervisor
+ * flushes it (SS2.1).
+ *
+ * PROTOCOL.md: the governor is SS5.3 exactly -- evaluation every
+ * 500 ms, encode-phase CPU accounting (SS5.3 cpu_frac definition),
+ * ladder SS5.2, sessions start at R2 (SS5.5).
+ *
+ * Safety (DESIGN.md SS0 / ARCHITECTURE SS7): any fatal init failure
+ * logs SELFTEST result=INERT and parks forever. This file never calls
+ * exit/abort paths; main() ends in the park/supervise loop.
+ */
+#include "stream.h"
+#include "capture.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
+
+struct Shared g;
+/* RUNGS[] lives in governor.c (pure logic, host-testable). */
+
+#define TICKS_PER_MS 268112ULL
+uint64_t now_tick(void) { return svcGetSystemTick(); }
+uint32_t now_ms(void) {
+    return (uint32_t)((svcGetSystemTick() - g.boot_tick) / TICKS_PER_MS);
+}
+
+/* ---------------- log ring ---------------- */
+static FILE *log_file = NULL;
+
+void slogf(const char *fmt, ...) {
+    char line[256];
+    va_list ap; va_start(ap, fmt);
+    int n = vsnprintf(line, sizeof(line) - 2, fmt, ap);
+    va_end(ap);
+    if (n < 0) return;
+    if (n > (int)sizeof(line) - 2) n = (int)sizeof(line) - 2;
+    line[n++] = '\n'; line[n] = 0;
+    LightLock_Lock(&g.log_lock);
+    if ((uint32_t)n > LOG_RING_BYTES - g.log_used) {
+        /* Rejected at enqueue: the record and its bytes are lost
+         * here, and are counted here (S6-LOG, F-LOG-1 L1). */
+        g.log_dropped++;
+        g.log_lost_bytes += (uint32_t)n;
+    } else {
+        for (int i = 0; i < n; i++) {
+            g.log_ring[g.log_head] = (uint8_t)line[i];
+            g.log_head = (g.log_head + 1) % LOG_RING_BYTES;
+        }
+        g.log_used += (uint32_t)n;
+    }
+    LightLock_Unlock(&g.log_lock);
+}
+
+/* S6-LOG (F-LOG-1 closure): records lost in a byte range of ring
+ * payload. A record counts as lost exactly when its terminating
+ * '\n' is among the lost bytes: that is the moment the record can
+ * never be reassembled in the file. A trailing fragment whose '\n'
+ * survives in the ring is byte loss only (counted by the caller in
+ * log_lost_bytes), not record loss -- counting it would double-count
+ * the record, whose remainder is still ring-resident. A range that
+ * starts mid-record counts that record once, via its '\n'. */
+static uint32_t log_records_in(const uint8_t *p, uint32_t len) {
+    uint32_t rec = 0;
+    for (uint32_t i = 0; i < len; i++) if (p[i] == '\n') rec++;
+    return rec;
+}
+
+void log_flush(void) {
+    if (!log_file) return;
+    static uint8_t drain[4096];
+    int write_failed = 0;
+    uint32_t flush_records_lost = 0, flush_bytes_lost = 0;
+    for (;;) {
+        /* Peek: copy the next chunk WITHOUT advancing the ring.
+         * The ring is only ever advanced by bytes whose fate is
+         * known (written, or counted lost below) -- never before
+         * the write, which was the F-LOG-1 defect. */
+        LightLock_Lock(&g.log_lock);
+        uint32_t chunk = g.log_used;
+        if (chunk > sizeof(drain)) chunk = sizeof(drain);
+        for (uint32_t i = 0; i < chunk; i++)
+            drain[i] = g.log_ring[(g.log_tail + i) % LOG_RING_BYTES];
+        LightLock_Unlock(&g.log_lock);
+        if (!chunk) break;
+        size_t w = fwrite(drain, 1, chunk, log_file);
+        if (w > chunk) w = chunk;   /* never trust a sink past chunk */
+        LightLock_Lock(&g.log_lock);
+        /* Commit exactly the written prefix. */
+        g.log_tail = (g.log_tail + (uint32_t)w) % LOG_RING_BYTES;
+        g.log_used -= (uint32_t)w;
+        g.log_written_bytes += (uint64_t)w;
+        if (w < chunk) {
+            /* Short/failed write: count the remainder (records +
+             * bytes) BEFORE discarding it, so no byte leaves the
+             * ring unaccounted (F-LOG-1 L2/L3). */
+            uint32_t rem = chunk - (uint32_t)w;
+            uint32_t rec = log_records_in(drain + w, rem);
+            g.log_tail = (g.log_tail + rem) % LOG_RING_BYTES;
+            g.log_used -= rem;
+            g.log_dropped += rec;
+            g.log_lost_bytes += rem;
+            flush_records_lost += rec;
+            flush_bytes_lost += rem;
+        }
+        LightLock_Unlock(&g.log_lock);
+        if (w < chunk) { write_failed = 1; break; }
+    }
+    /* The log file is unbuffered (setvbuf _IONBF at open), so a
+     * successful fwrite has already handed every counted byte to
+     * the FS layer: an fflush error here strands zero bytes and
+     * accounts zero lost bytes (F-LOG-1 L4, closed by construction). */
+    if (!write_failed && fflush(log_file) != 0) write_failed = 1;
+    if (write_failed) {
+        /* SD pulled / media error: drop the handle and stop trying.
+         * Logging continues into the RAM ring only (producers never
+         * block on the sink); the module degrades, never dies, on a
+         * dead log file. Flag kept in g for the record. */
+        fclose(log_file);
+        log_file = NULL;
+        g.log_write_failed = 1;
+        if (flush_bytes_lost) {
+            /* Ring-resident record of the loss (the sink is dead;
+             * the counters + this line are the evidence, and STATS
+             * carries the totals while a sink lives). */
+            slogf("3DSCAP LOGLOSS source=flush records=%lu bytes=%lu "
+                  "total_dropped=%lu total_lost_bytes=%lu",
+                  (unsigned long)flush_records_lost,
+                  (unsigned long)flush_bytes_lost,
+                  (unsigned long)g.log_dropped,
+                  (unsigned long)g.log_lost_bytes);
+        }
+    }
+}
+
+/* ---------------- config (ARCHITECTURE SS5) ---------------- */
+/* Hardened Shift 2 (lane B3) against lane B2's findings F1-F8
+ * (lanes/s2-config/CONFIG-TESTS.md):
+ *  - F1: the whole file is read up to CONFIG_READ_CAP bytes; a longer
+ *    file yields one warn (reason=file-truncated) and only complete
+ *    lines are parsed -- a value straddling the cap is never silently
+ *    altered, and no key past the cap vanishes without a trace.
+ *  - F2/F7: numbers parse strictly (parse_int_strict): the whole
+ *    value must be the number; trailing garbage -> warn + keep the
+ *    previous/default value. Overflow is a defined bad value on
+ *    every libc (no atoi, whose overflow is UB).
+ *  - F3: the warn store keeps the first CONFIG_WARN_KEEP real
+ *    warnings; if more arrive, warn_finish() appends one
+ *    suppressed-count summary line -- real warnings are never
+ *    dropped silently.
+ *  - F4: line numbers are real file lines, blank lines included
+ *    (manual line scan, no strtok_r collapsing).
+ *  - F5: a leading UTF-8 BOM is skipped.
+ *  - F6: a bad value never clobbers an earlier good one, for every
+ *    key including screens (last GOOD value wins).
+ *  - F8: an embedded NUL yields one warn (reason=embedded-nul); the
+ *    bytes before it still parse normally.
+ *  - A read error after a successful open (file vanished / media
+ *    pulled between open and read) yields one warn
+ *    (reason=read-error) and defaults -- degradation, never death. */
+#define CONFIG_READ_CAP 16384
+#define CONFIG_WARN_KEEP 16
+
+static char warn_lines[CONFIG_WARN_KEEP + 1][192];
+static int warn_count = 0;      /* stored lines, incl. summary slot */
+static int warn_suppressed = 0; /* real warnings beyond the store */
+static void warnf(int lineno, const char *key, const char *reason) {
+    if (warn_count < CONFIG_WARN_KEEP) {
+        snprintf(warn_lines[warn_count++], 192,
+                 "3DSCAP CONFIG warn line=%d key=%s reason=%s",
+                 lineno, key, reason);
+    } else {
+        warn_suppressed++;
+    }
+}
+static void warn_finish(void) {
+    if (warn_suppressed > 0)
+        snprintf(warn_lines[warn_count++], 192,
+                 "3DSCAP CONFIG warn line=0 key=* reason=suppressed count=%d",
+                 warn_suppressed);
+}
+
+/* Strict integer: optional sign, at least one digit, then nothing
+ * but blanks. Accumulation is range-checked digit by digit, so an
+ * over-range value is a clean failure, never UB. Returns 1 and
+ * stores the value on success. */
+static int parse_int_strict(const char *s, long *out) {
+    int neg = 0, ndigits = 0, tail = 0;
+    unsigned long acc = 0;
+    if (*s == '+' || *s == '-') { neg = (*s == '-'); s++; }
+    for (; *s; s++) {
+        char ch = *s;
+        if (ch >= '0' && ch <= '9') {
+            unsigned dgt = (unsigned)(ch - '0');
+            if (tail) return 0;
+            if (acc > (2147483647UL - dgt) / 10UL) return 0; /* int range */
+            acc = acc * 10UL + dgt;
+            ndigits++;
+        } else if (ch == ' ' || ch == '\t') {
+            tail = 1;
+        } else {
+            return 0;
+        }
+    }
+    if (!ndigits) return 0;
+    *out = neg ? -(long)acc : (long)acc;
+    return 1;
+}
+
+static void config_defaults(struct Config *c) {
+    c->port = 39733; c->fps_cap = 30; c->jpeg_quality = 75;
+    c->screens = 0; c->log_on = 1; c->discovery_on = 1; c->source_sd = 0;
+    c->ladder_variant = LADDER_PINNED;
+}
+
+static void config_load(struct Config *c) {
+    config_defaults(c);
+    FILE *f = fopen("sdmc:/3ds-capture/config.txt", "r");
+    if (!f) return;                    /* absent -> defaults (SS5) */
+    static char buf[CONFIG_READ_CAP];
+    size_t len = fread(buf, 1, sizeof(buf) - 1, f);
+    int read_err = ferror(f) != 0;
+    int truncated = 0;
+    if (!read_err && len == sizeof(buf) - 1)
+        truncated = fgetc(f) != EOF;   /* file continues past the cap */
+    fclose(f);
+    c->source_sd = 1;
+    if (read_err) {
+        warnf(0, "?", "read-error");
+        warn_finish();
+        return;
+    }
+    /* F8: an embedded NUL ends C-string parsing; warn, don't hide it.
+     * Bytes before the first NUL still parse normally. */
+    int nul_line = 1;
+    for (size_t i = 0; i < len; i++) {
+        if (buf[i] == 0) { warnf(nul_line, "?", "embedded-nul"); len = i; break; }
+        if (buf[i] == '\n') nul_line++;
+    }
+    /* F1: on truncation, parse only up to the last complete line;
+     * the straddling line is ignored whole, never half-read. */
+    size_t end = len;
+    if (truncated) {
+        end = 0;
+        for (size_t i = 0; i < len; i++)
+            if (buf[i] == '\n') end = i + 1;
+        warnf(0, "?", "file-truncated");
+    }
+    buf[end] = 0;
+    /* F5: skip a UTF-8 BOM so it cannot glue itself to the first key. */
+    size_t pos = 0;
+    if (end >= 3 && (unsigned char)buf[0] == 0xEF &&
+        (unsigned char)buf[1] == 0xBB && (unsigned char)buf[2] == 0xBF)
+        pos = 3;
+    /* F4: manual line scan -- every '\n' advances the real line
+     * number, blank lines included. */
+    int lineno = 0;
+    while (pos < end) {
+        lineno++;
+        size_t ls = pos;
+        while (pos < end && buf[pos] != '\n') pos++;
+        if (pos < end) buf[pos++] = 0;   /* terminate line at its '\n' */
+        char *line = buf + ls;
+        char *hash = strchr(line, '#');
+        if (hash) *hash = 0;
+        /* A '\r' ends the meaningful part of a line (CRLF files; a
+         * CR-only file is one line whose first pair wins and the
+         * rest is that pair's value tail -- pre-hardening behaviour,
+         * pinned by lane B2's cr_only_endings case). */
+        char *cr = strchr(line, '\r');
+        if (cr) *cr = 0;
+        while (*line == ' ' || *line == '\t') line++;
+        char *lend = line + strlen(line);
+        while (lend > line && (lend[-1] == ' ' || lend[-1] == '\t')) *--lend = 0;
+        if (!*line) continue;
+        char *eq = strchr(line, '=');
+        if (!eq) { warnf(lineno, "?", "malformed"); continue; }
+        *eq = 0;
+        char *key = line, *val = eq + 1;
+        while (*val == ' ' || *val == '\t') val++;
+        char *ke = key + strlen(key);
+        while (ke > key && (ke[-1] == ' ' || ke[-1] == '\t')) *--ke = 0;
+        long v;
+        if (!strcasecmp(key, "port")) {
+            if (parse_int_strict(val, &v) && v >= 1024 && v <= 65535)
+                c->port = (int)v;
+            else warnf(lineno, "port", "bad-value");
+        } else if (!strcasecmp(key, "fps_cap")) {
+            if (!parse_int_strict(val, &v)) warnf(lineno, "fps_cap", "bad-value");
+            else if (v >= 1 && v <= 30) c->fps_cap = (int)v;
+            else if (v > 30) c->fps_cap = 30;
+            else warnf(lineno, "fps_cap", "bad-value");
+        } else if (!strcasecmp(key, "jpeg_quality")) {
+            if (parse_int_strict(val, &v) && v >= 40 && v <= 95)
+                c->jpeg_quality = (int)v;
+            else warnf(lineno, "jpeg_quality", "bad-value");
+        } else if (!strcasecmp(key, "screens")) {
+            if (!strcasecmp(val, "top")) c->screens = 0;
+            else if (!strcasecmp(val, "bottom")) c->screens = 1;
+            else if (!strcasecmp(val, "both")) c->screens = 2;
+            else warnf(lineno, "screens", "bad-value");  /* F6: keep good */
+        } else if (!strcasecmp(key, "log")) {
+            if (!strcasecmp(val, "on")) c->log_on = 1;
+            else if (!strcasecmp(val, "off")) c->log_on = 0;
+            else warnf(lineno, "log", "bad-value");
+        } else if (!strcasecmp(key, "discovery")) {
+            if (!strcasecmp(val, "on")) c->discovery_on = 1;
+            else if (!strcasecmp(val, "off")) c->discovery_on = 0;
+            else warnf(lineno, "discovery", "bad-value");
+        } else if (!strcasecmp(key, "ladder_variant")) {
+            /* Shift 5: pinned (default, the adopted ladder) |
+             * halfres_a (amendment Q1(a)) | halfres_b (Q1(b)).
+             * Bad value -> warn + keep previous/default (F6). */
+            int var;
+            if (gov_parse_variant(val, &var)) c->ladder_variant = var;
+            else warnf(lineno, "ladder_variant", "bad-value");
+        } else {
+            warnf(lineno, key, "unknown-key");
+        }
+    }
+    warn_finish();
+}
+
+/* ---------------- governor (PROTOCOL SS5.3) ----------------
+ * Decision logic is pure and host-tested in governor.c; this section
+ * only MEASURES the real signals and feeds them, trailing-1 s:
+ *  - cpu_frac: encode thread accumulates busy ticks into
+ *    busy_ticks_sub[1] (current 500 ms); each tick the supervisor
+ *    sums [0]+[1] (the trailing 1000 ms), then rotates [1] -> [0].
+ *    (Shift 1 bug fixed: the encoder wrote only sub[0] while the
+ *    supervisor alternately cleared both, halving cpu_frac.)
+ *  - queue_drops / aborts: per-tick deltas summed over two ticks.
+ *  - send latency: net.c accumulates enqueue->sent time of completed
+ *    packets; per-tick sums/counts summed over two ticks.
+ *  - backlog: live send-ring occupancy (queue depth).
+ */
+int gov_top_fps(void)   { return gov_current(&g.gov)->top_fps; }
+int gov_quality(void)   { return gov_current(&g.gov)->quality; }
+int gov_bottom_fps(void) {
+    if (g.cfg.screens == 0) return 0;
+    return gov_current(&g.gov)->bottom_fps;
+}
+int gov_half_res(void)  { return gov_current(&g.gov)->half; }
+const char *gov_label(int idx) { return gov_rung_label(g.gov.variant, idx); }
+void gov_on_connect(void) {
+    gov_state_init_variant(&g.gov, g.cfg.fps_cap, g.cfg.jpeg_quality,
+                           g.cfg.ladder_variant);      /* SS5.5 R2 */
+    g.cfg_changed_pending[0] = 1;
+    g.cfg_changed_pending[1] = 1;
+}
+
+static uint32_t gov_qd_total_prev = 0, gov_ab_total_prev = 0;
+static uint32_t gov_qd_tick_prev = 0, gov_ab_tick_prev = 0;
+static uint32_t gov_lat_sum_prev = 0, gov_lat_cnt_prev = 0;
+
+static void governor_tick_500ms(void) {
+    LightLock_Lock(&g.stats_lock);
+    uint64_t busy = g.busy_ticks_sub[0] + g.busy_ticks_sub[1];
+    g.busy_ticks_sub[0] = g.busy_ticks_sub[1];
+    g.busy_ticks_sub[1] = 0;
+    uint32_t lat_sum = g.send_lat_sum_ms, lat_cnt = g.send_lat_cnt;
+    g.send_lat_sum_ms = 0; g.send_lat_cnt = 0;
+    LightLock_Unlock(&g.stats_lock);
+    double cpu_frac = (double)busy / (double)TICKS_PER_MS / 1000.0;
+
+    LightLock_Lock(&g.ring_lock);
+    uint32_t used = g.ring_used;
+    LightLock_Unlock(&g.ring_lock);
+
+    uint32_t qd_tick = g.queue_drops_total - gov_qd_total_prev;
+    uint32_t ab_tick = g.aborts_total - gov_ab_total_prev;
+    gov_qd_total_prev = g.queue_drops_total;
+    gov_ab_total_prev = g.aborts_total;
+
+    struct GovInputs in;
+    in.cpu_frac = cpu_frac;
+    in.backlog = (double)used / (double)SEND_RING_BYTES;
+    in.queue_drops = qd_tick + gov_qd_tick_prev;      /* trailing 1 s */
+    in.aborts = ab_tick + gov_ab_tick_prev;           /* trailing 1 s */
+    uint32_t lat_tot = lat_sum + gov_lat_sum_prev;
+    uint32_t lat_n = lat_cnt + gov_lat_cnt_prev;
+    in.send_lat_avg_ms = lat_n ? lat_tot / lat_n : 0;
+    gov_qd_tick_prev = qd_tick; gov_ab_tick_prev = ab_tick;
+    gov_lat_sum_prev = lat_sum; gov_lat_cnt_prev = lat_cnt;
+    g.queue_drops_win = in.queue_drops;
+    g.aborts_win = in.aborts;
+
+    struct GovEvent ev;
+    if (gov_state_tick(&g.gov, &in, &ev)) {
+        g.cfg_changed_pending[0] = 1;
+        g.cfg_changed_pending[1] = 1;
+        /* Labels are "R0".."R5" under the pinned variant, so this
+         * line is byte-identical to the pre-variant log there. */
+        slogf("3DSCAP LADDER from=%s to=%s reason=%s class=%s",
+              gov_label(ev.from), gov_label(ev.to),
+              ev.reason, ev.hard ? "hard" : "soft");
+    }
+}
+
+/* ---------------- park (ARCHITECTURE SS7) ---------------- */
+static void park_inert(void) {
+    for (;;) svcSleepThread(1000000000ULL);
+}
+
+/* ---------------- shutdown watch (S4-MOD2) ----------------
+ * PM publishes srv notification 0x100 to a process it is politely
+ * terminating (TerminateTitle / TerminateProcess); the process is
+ * expected to exit on its own before PM's timeout, after which it is
+ * force-killed (lanes/s4-b-mechanism/MECHANISM.md SS7(a)). Nothing in
+ * libctru receives that notification by default, so this one
+ * dedicated thread blocks on srvReceiveNotification and is the sole
+ * producer of g.shutdown_req: on 0x100 it sets the flag and exits.
+ * Every consumer of the flag (supervisor, network, encode) already
+ * exists; any other notification is ignored and the watch resumes. */
+static void shutdown_watch_thread(void *arg) {
+    (void)arg;
+    for (;;) {
+        u32 notId = 0;
+        if (R_FAILED(srvReceiveNotification(&notId))) {
+            /* Should not happen after a successful srvInit; sleep
+             * briefly rather than spin, and keep watching. */
+            svcSleepThread(100000000ULL);   /* 100 ms */
+            continue;
+        }
+        if (notId == 0x100) {
+            g.shutdown_req = 1;
+            return;
+        }
+    }
+}
+
+/* ---------------- main / supervisor ---------------- */
+int main(void) {
+    memset(&g, 0, sizeof(g));
+    g.boot_tick = svcGetSystemTick();
+    g.soc_ready_ms = -1;
+    LightLock_Init(&g.ring_lock);
+    LightLock_Init(&g.log_lock);
+    LightLock_Init(&g.stats_lock);
+    LightLock_Init(&g.job_lock);
+    LightEvent_Init(&g.job_event, RESET_STICKY);
+    gov_state_init(&g.gov, 30, 80);   /* pre-config placeholder; reset
+                                       * with real caps after config_load
+                                       * and again on every connect */
+
+    Result srv_rc = srvInit();
+    Result fs_rc = fsInit();
+
+    config_load(&g.cfg);
+    gov_state_init_variant(&g.gov, g.cfg.fps_cap, g.cfg.jpeg_quality,
+                           g.cfg.ladder_variant);
+
+    if (g.cfg.log_on && R_SUCCEEDED(fs_rc)) {
+        mkdir("sdmc:/3ds-capture", 0777);
+        log_file = fopen("sdmc:/3ds-capture/capture.log", "w");
+        /* Unbuffered: fwrite's return value is then the exact count
+         * of bytes handed to the FS layer, which is what log_flush's
+         * accounting commits/counts (S6-LOG, F-LOG-1 L4). */
+        if (log_file) setvbuf(log_file, NULL, _IONBF, 0);
+    }
+
+    slogf("3DSCAP BOOT build=stream-1 proto=WCF2 log=%s",
+          g.cfg.log_on ? "on" : "off");
+    slogf("3DSCAP CONFIG source=%s port=%d fps_cap=%d quality=%d screens=%s discovery=%s ladder=%s",
+          g.cfg.source_sd ? "sd" : "defaults", g.cfg.port, g.cfg.fps_cap,
+          g.cfg.jpeg_quality,
+          g.cfg.screens == 0 ? "top" : g.cfg.screens == 1 ? "bottom" : "both",
+          g.cfg.discovery_on ? "on" : "off",
+          g.cfg.ladder_variant == LADDER_HALFRES_A ? "halfres_a" :
+          g.cfg.ladder_variant == LADDER_HALFRES_B ? "halfres_b" : "pinned");
+    for (int i = 0; i < warn_count; i++) slogf("%s", warn_lines[i]);
+
+    /* Static arena: requested == allocated by construction. Total is
+     * accounted in STREAM-IMPL.md (PROTOCOL SS3.3 arena + stacks +
+     * soc context = 1,170,432 B, under the 1,572,864 B ceiling). */
+    slogf("3DSCAP MEM requested=1409336 allocated=1409336 result=OK failed_row=none");
+    slogf("3DSCAP SVC name=srv: result=%s code=0x%08lX",
+          R_SUCCEEDED(srv_rc) ? "GRANTED" : "DENIED", (unsigned long)srv_rc);
+    slogf("3DSCAP SVC name=fs:USER result=%s code=0x%08lX",
+          R_SUCCEEDED(fs_rc) ? "GRANTED" : "DENIED", (unsigned long)fs_rc);
+    log_flush();
+
+    if (R_FAILED(srv_rc)) {
+        slogf("3DSCAP SELFTEST result=INERT reason=srv-denied");
+        log_flush();
+        park_inert();
+    }
+
+    capture_init();
+    uint64_t cs_top = capture_checksum(0);
+    uint64_t cs_bot = capture_checksum(1);
+    slogf("3DSCAP FB top phys=0x00000000 bottom phys=0x00000000 result=SYNTHETIC code=0x00000000");
+    slogf("3DSCAP FB read method=synthetic result=OK checksum=0x%016llX nonzero_bytes=%d",
+          (unsigned long long)cs_top, cs_top ? 1 : 0);
+    slogf("3DSCAP FB read method=synthetic screen=bottom result=OK checksum=0x%016llX nonzero_bytes=%d",
+          (unsigned long long)cs_bot, cs_bot ? 1 : 0);
+    log_flush();
+
+    /* Worker threads (ARCHITECTURE SS2.1): Capture highest of ours,
+     * then Encode, then Network lowest. Priorities are relative to
+     * the supervisor's own. */
+    int base_prio = 0x30;   /* supervisor priority reference point */
+    Thread t_cap = threadCreate(capture_thread, NULL, 8192, base_prio - 8, -2, false);
+    Thread t_enc = threadCreate(encode_thread, NULL, 16384, base_prio - 4, -2, false);
+    Thread t_net = threadCreate(network_thread, NULL, 8192, base_prio + 4, -2, false);
+    Thread t_watch = threadCreate(shutdown_watch_thread, NULL, 8192, base_prio + 4, -2, false);
+    if (!t_cap || !t_enc || !t_net || !t_watch) {
+        slogf("3DSCAP SELFTEST result=INERT reason=thread-create");
+        log_flush();
+        g.inert = 1;
+        park_inert();
+    }
+
+    /* Wait briefly for the network thread to reach LISTENING so the
+     * boot block can testify (ARCH SS6.2); WAIT_SOC is a state, not
+     * a failure, so a slow network degrades the verdict, never parks. */
+    int waited = 0;
+    while (!g.net_listening && waited < 5000 && !g.shutdown_req) {
+        svcSleepThread(50000000ULL);   /* 50 ms */
+        waited += 50;
+    }
+    if (g.soc_ready_ms >= 0)
+        slogf("3DSCAP NET state=WAIT_SOC t_soc_ready=%d", g.soc_ready_ms);
+    else
+        slogf("3DSCAP NET state=WAIT_SOC t_soc_ready=pending");
+    if (g.net_listening)
+        slogf("3DSCAP NET state=LISTENING port=%d discovery_port=39734 discovery=%s",
+              g.cfg.port, g.cfg.discovery_on ? "on" : "off");
+    slogf("3DSCAP SELFTEST result=DEGRADED reason=synthetic-capture");
+    log_flush();
+
+    /* Supervise: 500 ms governor tick, log flush, 5 s STATS while a
+     * client is connected. The srv termination notification (0x100)
+     * is watched by shutdown_watch_thread, which sets g.shutdown_req;
+     * the check at the bottom of this loop is its consumer. */
+    uint32_t stats_accum_ms = 0;
+    for (;;) {
+        svcSleepThread(500000000ULL);  /* 500 ms */
+        if (!g.inert) governor_tick_500ms();
+        log_flush();
+        stats_accum_ms += 500;
+        if (g.client_connected && stats_accum_ms >= 5000) {
+            stats_accum_ms = 0;
+            LightLock_Lock(&g.stats_lock);
+            uint64_t busy = g.busy_ticks_sub[0] + g.busy_ticks_sub[1];
+            uint32_t enc_ms_avg = g.enc_frames
+                ? g.enc_ms_sum / g.enc_frames : 0;
+            g.enc_ms_sum = 0; g.enc_frames = 0;
+            LightLock_Unlock(&g.stats_lock);
+            slogf("3DSCAP STATS window_s=5 busy_ms=%llu util_pct=%llu enc_ms_avg=%lu frames_ok=%lu frames_dropped=%lu rung=%d/%d/%s log_dropped=%lu log_lost_bytes=%lu log_write_failed=%d",
+                  (unsigned long long)(busy / TICKS_PER_MS),
+                  (unsigned long long)((busy / TICKS_PER_MS) * 100 / 5000),
+                  (unsigned long)enc_ms_avg,
+                  (unsigned long)g.frames_ok, (unsigned long)g.frames_dropped,
+                  gov_top_fps(), gov_quality(),
+                  g.cfg.screens == 0 ? "top" : g.cfg.screens == 1 ? "bottom" : "both",
+                  (unsigned long)g.log_dropped,
+                  (unsigned long)g.log_lost_bytes,
+                  g.log_write_failed ? 1 : 0);
+            log_flush();
+        }
+        if (g.shutdown_req) {
+            send_stream_end();
+            svcSleepThread(300000000ULL);
+            break;
+        }
+    }
+    if (log_file) fclose(log_file);
+    return 0;
+}

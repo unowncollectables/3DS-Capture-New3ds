@@ -1,0 +1,2 @@
+luma/sysmodules/3dscapture.cxi
+3ds-capture/config.txt

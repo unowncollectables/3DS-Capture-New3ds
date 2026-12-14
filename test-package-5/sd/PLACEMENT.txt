@@ -1,0 +1,2 @@
+3ds/probe2/probe2.3dsx
+3ds-capture/config.txt

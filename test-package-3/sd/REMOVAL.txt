@@ -1,0 +1,4 @@
+# extra-allowed: 3ds-capture/capture.log
+luma/sysmodules/3dscapture.cxi
+3ds-capture/config.txt
+3ds-capture/capture.log

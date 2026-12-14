@@ -1,0 +1,7 @@
+port=39733
+fps_cap=30
+jpeg_quality=75
+screens=top
+log=on
+discovery=on
+probe_paths=V1,V2,V4,V5,V6,V7,V8,V9

@@ -1,0 +1,4 @@
+# extra-allowed: 3ds-capture/app-probe.log
+3ds/probe2/probe2.3dsx
+3ds-capture/config.txt
+3ds-capture/app-probe.log

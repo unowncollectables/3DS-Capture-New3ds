@@ -1,0 +1,4 @@
+HOST responder listening UDP 39734 (advertising TCP 39733, version 1)
+PROBE answered discovery probe from 127.0.0.1 (tcp_port=39733 version=1)
+PROBE answered discovery probe from 127.0.0.1 (tcp_port=39733 version=1)
+HOST responder exiting, probes_answered_total=2

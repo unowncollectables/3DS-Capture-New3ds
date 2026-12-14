@@ -1,0 +1,3 @@
+luma/sysmodules/00040130000CAA02.cxi
+3ds/3dscapture-launcher/3dscapture-launcher.3dsx
+3ds-capture/config.txt

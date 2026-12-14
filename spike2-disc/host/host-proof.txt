@@ -1,0 +1,18 @@
+PASS case1-valid-nonce-A: response received
+     raw response (12 bytes): b'WCFP!\x01\x02\x03\x045\x9b\x01' hex=574346502101020304359b01
+PASS case1-valid-nonce-A: length == 12 (got 12)
+PASS case1-valid-nonce-A: magic == 'WCFP!' (got b'WCFP!')
+PASS case1-valid-nonce-A: nonce echo == sent nonce (sent 01020304, got 01020304)
+PASS case1-valid-nonce-A: TCP port LE == 39733 (bytes 359b, decoded 39733)
+PASS case1-valid-nonce-A: protocol version == 1 (got 1)
+PASS case2-valid-nonce-B: response received
+     raw response (12 bytes): b'WCFP!\xde\xad\xbe\xef5\x9b\x01' hex=5743465021deadbeef359b01
+PASS case2-valid-nonce-B: length == 12 (got 12)
+PASS case2-valid-nonce-B: magic == 'WCFP!' (got b'WCFP!')
+PASS case2-valid-nonce-B: nonce echo == sent nonce (sent deadbeef, got deadbeef)
+PASS case2-valid-nonce-B: TCP port LE == 39733 (bytes 359b, decoded 39733)
+PASS case2-valid-nonce-B: protocol version == 1 (got 1)
+PASS case3-wrong-magic: ignored (no response within 0.6s)
+PASS case4-truncated-no-nonce: ignored (no response within 0.6s)
+PASS case5-oversized: ignored (no response within 0.6s)
+RESULT PASS all discovery-probe cases passed

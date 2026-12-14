@@ -1,0 +1,7 @@
+# extra-allowed: 3ds-capture/capture.log
+# extra-allowed: 3ds/3dscapture-launcher/launcher.log
+luma/sysmodules/00040130000CAA02.cxi
+3ds/3dscapture-launcher/3dscapture-launcher.3dsx
+3ds-capture/config.txt
+3ds-capture/capture.log
+3ds/3dscapture-launcher/launcher.log
