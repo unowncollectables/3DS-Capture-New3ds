@@ -1,4 +1,4 @@
-3DS CAPTURE -- HARDWARE TEST CHECKLIST (steps 00 to 39)
+3DS CAPTURE -- HARDWARE TEST CHECKLIST (steps 00 to 41)
 =========================================================
 
 What is on this SD package
@@ -86,6 +86,26 @@ If 3 or 4 still freeze, send the logs and say which; the older A-I
 tests (configs 17, 18, 33, 00) are still on the card if needed.
 
 
+ROUND 5 -- Black 2 boots with the module running
+-----------------------------------------------
+What was wrong: the module ran ALL its threads on core 0, the same core
+as the game's main thread (Black 2 boots on core 0, then uses cores 2
+and 3). Several of them (frame pacing, network, and with config 39 the
+JPEG encoder too) had a higher priority than the game, and woke up every
+2-10 ms, so Black 2's start-up crawled. Now the module lives on core 1,
+the system core, at the lowest priorities; it pauses completely for 2 s
+whenever a screen changes (an app starting or closing); it writes the SD
+log less often. Your games' own Wi-Fi is untouched: they have their own
+network connection, and the module never opens or blocks theirs.
+Fresh boot each, module started from the CIA, Witness connected:
+  1  Config 15. Open Black 2. Should boot in its normal time.
+  2  Config 41 (extra gentle) -- only if 1 is still slow.
+  3  Config 39 (pattern only) -- only if 2 is still slow.
+  4  Optional proof: config 40 (old placement). Expected slow/hang again.
+Also try a game's online/UDP-logging features with the module streaming.
+Send capture.log after each; the top says "CORE module_core=1 main_core=1".
+
+
 ROUND 4 -- Black 2 would not load / Witness bottom screen stalls
 ------------------------------------------------------------------
 What changed (all in the module, no new permissions):
@@ -170,6 +190,8 @@ The steps
 37  37-fb-bit31-quiet-transitions.txt  (default build) round 4 test 4
 38  38-fb-bit31-tiny.txt  (default build)            round 4 test 4
 39  39-idle-no-capture.txt  (default build)          round 4 test 2 (control)
+40  40-fb-bit31-old-placement.txt  (default build)   round 5 test 4 (diagnostic)
+41  41-fb-bit31-extra-gentle.txt  (default build)    round 5 test 2
 
     During 10-18 also note: any ghosting/stale image, game slowdown,
     and the STATS lines (enc_ms_avg, peak1s_pct, fb_frames,

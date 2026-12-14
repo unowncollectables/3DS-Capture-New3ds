@@ -74,3 +74,22 @@ Configs 34 and 35 are step 15 plus each one.
 
 The module also logs every srv notification it receives
 (`3DSCAP SRV notification id=0x...`).
+
+
+## Hardware round 5 keys (sharing the CPU with ports like Black 2)
+
+New defaults: every module thread runs on core 1 (the system core,
+where sysmodules belong) at the lowest priorities, the encoder is low
+priority, poll_relax is on, a screen change holds BOTH screens for
+2 s with no frames started, and the heartbeat line is written once a
+second. The game's own networking is never touched (it has its own
+soc:U context).
+
+| Key | Values | What it does |
+|---|---|---|
+| `module_core` | `1` (default) / `0` | 0 puts the threads back on core 0 like before (proof only) |
+| `heartbeat_ms` | 250..5000, default 1000 | how often the `3DSCAP HB` line is written |
+
+The log now has `3DSCAP CORE module_core=.. main_core=..`.
+Config 40 = old placement (core 0, normal encoder, fast polling).
+Config 41 = extra gentle (5 s quiet, 128 KiB soc buffer, HB every 2 s).

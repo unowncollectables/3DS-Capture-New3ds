@@ -1,0 +1,12 @@
+# Round 5: step 15, extra gentle while a game starts -- a 5 s quiet hold
+# on any screen change (no screen reads, no frames), a 128 KiB network
+# block and a heartbeat every 2 s. The game's own networking is never
+# touched either way (it has its own soc:U context).
+capture_source=fb
+fb_method=bit31
+screens=both
+bottom_floor_fps=5
+fb_gpu_guard=on
+transition_quiet_ms=5000
+soc_buffer_kb=128
+heartbeat_ms=2000
