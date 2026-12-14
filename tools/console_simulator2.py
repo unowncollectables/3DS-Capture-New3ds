@@ -468,6 +468,20 @@ class Simulator:
             self.sent_total += 1
         return True
 
+    def send_stream_end(self, conn):
+        """PROTOCOL SS2.4 STREAM_END, as the console module sends on a
+        clean stop: top-screen dims, payload_len 0, quality 0, crc 0."""
+        with self.lock:
+            counter = self.counter[0]
+        header = HEADER.pack(
+            b"WCF2", VERSION, HEADER_LEN, 0, FLAG_STREAM_END, counter,
+            0, SLICE_COUNTS[False], 0, 0, 400, 240, 0, 0, 0)
+        try:
+            conn.sendall(header)
+            return True
+        except OSError:
+            return False
+
     def serve_client(self, conn, addr, log=print):
         conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         conn.settimeout(0.250)  # SS1.4 per-send timeout
@@ -485,7 +499,9 @@ class Simulator:
             while not self.stop_flag.is_set():
                 if self.args.frames and \
                         self.sent_total - sent_at_start >= self.args.frames:
-                    log(f"[sim2] reached --frames {self.args.frames}")
+                    log(f"[sim2] reached --frames {self.args.frames}; "
+                        f"sending STREAM_END")
+                    self.send_stream_end(conn)
                     break
                 top_fps, _q, bottom_fps = self.ladder()
                 top_interval = (1000 // top_fps) / 1000.0 if top_fps else 1.0
