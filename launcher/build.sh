@@ -9,3 +9,8 @@ export DEVKITPRO="${DEVKITPRO:-/opt/devkitpro}"
 export DEVKITARM="${DEVKITARM:-$DEVKITPRO/devkitARM}"
 export PATH="$DEVKITARM/bin:$DEVKITPRO/tools/bin:$PATH"
 make "$@"
+# Installable CIA of the same ELF (launcher/cia/, title 000400000CAA3000).
+case " $* " in
+	*" clean "*) rm -f 3dscapture-launcher.cia ;;
+	*) sh cia/build_cia.sh ;;
+esac

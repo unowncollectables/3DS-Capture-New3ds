@@ -231,3 +231,16 @@ should be on the **Mario-edition dev unit only** (DESIGN.md §0.6 /
 `/3ds/3dscapture-launcher/launcher.log` (what the launcher did and the
 Result codes it got) and `/3ds-capture/capture.log` (what the module
 said about itself).
+
+## CIA build (hardware round 3)
+
+`launcher/build.sh` also builds `3dscapture-launcher.cia` from the same
+ELF via `launcher/cia/build_cia.sh` (makerom + bannertool, built from
+https://github.com/carstene1ns/3ds-bannertool). Own title ID
+`000400000CAA3000` (UniqueId 0xCAA30), an ordinary SD application; the
+module keeps `00040130000CAA02`. Banner art and sound are original
+(`cia/gen_assets.py` draws them); the icon is the devkitPro default from
+the 3dsx SMDH. As a CIA it returns to the HOME Menu by itself 1.5 s after
+a successful Start (A) or Stop (X), so the module can be started without
+the Homebrew Launcher. The SD package puts it at
+`cias/3dscapture-launcher.cia` (install with FBI).

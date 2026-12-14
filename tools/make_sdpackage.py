@@ -17,6 +17,7 @@ SD layout (all under allowed roots 3ds/, luma/, 3ds-capture/):
     luma/sysmodules/<own module TID>.cxi       default exheader
     3ds-capture/alt/3dscapture-ext.cxi         opt-in -ext exheader
     3ds/3dscapture-launcher/3dscapture-launcher.3dsx
+    cias/3dscapture-launcher.cia               same launcher, install with FBI
     3ds-capture/config.txt                     known-safe default
     3ds-capture/config-examples/*.txt + README.md
     3ds-capture/TESTING.txt                    plain-text checklist
@@ -34,6 +35,7 @@ OWN_TID = "00040130000CAA02"
 MODULE_DST = "luma/sysmodules/%s.cxi" % OWN_TID
 EXT_DST = "3ds-capture/alt/3dscapture-ext.cxi"
 LAUNCHER_DST = "3ds/3dscapture-launcher/3dscapture-launcher.3dsx"
+CIA_DST = "cias/3dscapture-launcher.cia"   # title 000400000CAA3000
 RUNTIME_FILES = ("3ds-capture/capture.log",
                  "3ds-capture/capture-1.log",      # previous run (round 2)
                  "3ds-capture/capture-2.log",      # the run before that
@@ -83,6 +85,7 @@ def stage(stage_dir):
     put(MODULE_DST, os.path.join(ms, "3dscapture.cxi"))
     put(EXT_DST, os.path.join(ms, "3dscapture-ext.cxi"))
     put(LAUNCHER_DST, os.path.join(ROOT, "launcher", "3dscapture-launcher.3dsx"))
+    put(CIA_DST, os.path.join(ROOT, "launcher", "3dscapture-launcher.cia"))
     put("3ds-capture/config.txt", data=DEFAULT_CONFIG)
     ex = os.path.join(ms, "config-examples")
     for name in sorted(os.listdir(ex)):
@@ -131,8 +134,10 @@ def main(argv=None):
     if not a.no_build:
         run(["sh", "module-stream/build.sh"])
         run(["sh", "launcher/build.sh"])
+        run(["sh", "launcher/cia/build_cia.sh"])
     for p in ("module-stream/3dscapture.cxi", "module-stream/3dscapture-ext.cxi",
-              "launcher/3dscapture-launcher.3dsx"):
+              "launcher/3dscapture-launcher.3dsx",
+              "launcher/3dscapture-launcher.cia"):
         if not os.path.isfile(os.path.join(ROOT, p)):
             print("FAIL missing build artifact %s (run without --no-build)" % p)
             return 1

@@ -139,7 +139,7 @@ import sys
 import tempfile
 import zipfile
 
-ALLOWED_ROOTS = ("3ds", "luma", "3ds-capture")
+ALLOWED_ROOTS = ("3ds", "luma", "3ds-capture", "cias")  # cias/: the launcher CIA (FBI)
 METADATA_FILES = ("PLACEMENT.txt", "REMOVAL.txt")
 TEXT_EXTENSIONS = (".txt", ".md", ".cfg", ".ini", ".json", ".xml",
                    ".log", ".csv", ".list")

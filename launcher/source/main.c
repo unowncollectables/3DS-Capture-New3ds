@@ -9,6 +9,12 @@
  * every title, game switches). This launcher itself does NOT stay
  * resident: START exits it cleanly back to the Homebrew Launcher/HOME.
  *
+ * The same ELF also ships as an installable CIA (launcher/cia/, own
+ * title ID 000400000CAA3000), so the module can be started from the
+ * HOME Menu without the Homebrew Launcher. As a CIA (envIsHomebrew()
+ * false) it returns to the HOME Menu by itself ~1.5 s after a
+ * successful Start or Stop; as a .3dsx it stays open as before.
+ *
  * Safety (DESIGN.md SS0): SD-card files only, nothing installed, zero
  * NAND writes by this app. It uses only libctru userland services:
  * pm:app (launch/terminate the module), fs/SD via stdio (read the
@@ -182,6 +188,8 @@ static void draw(const char *last_action,
     printf("  X     Stop capture\n");
     printf("  Y     Refresh status\n");
     printf("  START Exit launcher\n");
+    if (!envIsHomebrew())
+        printf("  (CIA: returns to HOME after Start/Stop)\n");
 }
 
 int main(void) {
@@ -214,6 +222,10 @@ int main(void) {
 
     int dirty = 1;
     int exit_by_start = 0;
+    const int is_cia = !envIsHomebrew();
+    int auto_exit = 0;      /* CIA: leave after a successful Start/Stop */
+    llog_note(is_cia ? "LAUNCHER MODE cia (auto-return to HOME after start/stop)"
+                     : "LAUNCHER MODE 3dsx");
     while (aptMainLoop()) {
         hidScanInput();
         u32 down = hidKeysDown();
@@ -244,6 +256,7 @@ int main(void) {
                     snprintf(last_action, sizeof(last_action),
                              "Start capture FAILED - see Result code");
                 llog("START PMAPP_LaunchTitle", rc);
+                if (is_cia && R_SUCCEEDED(rc)) auto_exit = 1;
                 /* Give the module a moment to boot and write its log,
                  * then re-probe so the status reflects the attempt. */
                 svcSleepThread(1000000000ULL);   /* 1 s */
@@ -268,6 +281,7 @@ int main(void) {
                     snprintf(last_action, sizeof(last_action),
                              "Stop FAILED - see Result code (module may not be running)");
                 llog("STOP PMAPP_TerminateTitle", rc);
+                if (is_cia && R_SUCCEEDED(rc)) auto_exit = 1;
                 svcSleepThread(300000000ULL);    /* 0.3 s */
                 probe_capture_log(&probe);
             }
@@ -286,6 +300,14 @@ int main(void) {
             draw(last_action, last_rc, have_rc, &probe);
             dirty = 0;
         }
+        if (auto_exit) {
+            printf("\nDone - going back to the HOME Menu...\n");
+            gfxFlushBuffers();
+            gfxSwapBuffers();
+            gspWaitForVBlank();
+            svcSleepThread(1500000000ULL);   /* 1.5 s to read it */
+            break;
+        }
         gfxFlushBuffers();
         gfxSwapBuffers();
         gspWaitForVBlank();
@@ -294,7 +316,8 @@ int main(void) {
     /* aptMainLoop() returning false (HOME -> close, power off) also
      * lands here, so name the exit honestly. */
     llog_note(exit_by_start ? "LAUNCHER EXIT via START (clean)"
-                            : "LAUNCHER EXIT via system close (clean)");
+              : auto_exit ? "LAUNCHER EXIT cia auto-return to HOME (clean)"
+                          : "LAUNCHER EXIT via system close (clean)");
     if (ownLog) fclose(ownLog);
     if (R_SUCCEEDED(pm_rc)) pmAppExit();
     gfxExit();
