@@ -2,10 +2,11 @@
  *
  * EVERYTHING behind this interface is replaceable: the streaming
  * module (config, governor, encoder, network, discovery) only ever
- * talks to capture through these calls. This build's implementation
- * (capture_synth.c) generates the spike trees' synthetic test pattern
- * in-module; the probe-proven real framebuffer path drops in behind
- * the same interface later without touching any other file.
+ * talks to capture through these calls. capture.c dispatches to the
+ * synthetic test pattern (capture_synth.c, the default) or, with
+ * config capture_source=fb, to the real framebuffers (fbsrc_3ds.c +
+ * fbconv.c), falling back to the pattern per frame on any failure.
+ * See docs/CAPTURE.md.
  *
  * Contract:
  *  - Screens: 0 = top (400x240), 1 = bottom (320x240). Height 240.

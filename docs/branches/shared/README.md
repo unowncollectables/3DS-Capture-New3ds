@@ -15,3 +15,12 @@
 - `capture.h` — a byte-identical copy of
   `module-stream/source/capture.h`, present only so the host test
   compiles from this folder. The trees carry their own originals.
+
+**Review pass 2 (2026-12-13) — known bug, superseded:** `capture_real.inc`
+decodes RGBA8 as bytes R,G,B,A and BGR8 as R,G,B. The PDC's in-memory
+order is A,B,G,R for RGBA8 and B,G,R for BGR8 (cf. the public Rosalina
+screenshot extraction), so both formats would come out with red and
+blue swapped (RGBA8 also shifted by a byte). The host test passed
+because its encoder shared the assumption. The live implementation is
+now `module-stream/source/fbconv.c` (tested against an independent
+encoder); do not build these branch trees as they stand.

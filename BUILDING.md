@@ -358,6 +358,17 @@ python3 verify_cxi.py 3dscapture.cxi   # expect PASS
   `3dscapture.cxi` is only the local build-artifact name.
 - Exheader as built: services exactly `srv:`, `fs:USER`, `soc:U`;
   FS access `0x8080`; BASE; RunnableOnSleep YES. **No APT, no hid.**
+- **Review pass 2 (2026-12-13):** `build.sh` now also builds
+  `3dscapture-ext.cxi` from the same ELF with `stream-ext.rsf`
+  (+`gsp::Gpu`, +`ptm:u`, `MemoryMapping 0x1F000000-0x1F5FFFFF:r`,
+  AffinityMask 3, CanAccessCore2; same program ID), runs
+  `check_rsf_diff.py` (the two RSFs may differ only by those lines) and
+  `verify_cxi.py --expect-program-id 00040130000caa02` on both. The
+  default CXI's exheader is unchanged. Capture now dispatches between
+  the pattern (default) and the real framebuffers (`capture_source=fb`):
+  `source/capture.c`, `fbconv.c` (portable, host-tested), `fbsrc_3ds.c`.
+  New opt-in keys and log lines: `docs/CAPTURE.md`. `sleep_pause=on`
+  adds one 4 KB thread stack (allocated only when enabled).
 - Memory: total accounted 1,409,336 B (S4-MOD2: B3's 1,401,144 B +
   the 8,192 B clean-shutdown watch-thread stack) against the DESIGN
   §4.1 ceiling of 1,572,864 B. The `soc:U` context alone is

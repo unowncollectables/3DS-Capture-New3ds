@@ -61,7 +61,7 @@ What that means in practice (2026-12-13, review pass):
 | Piece | Builds | Tested on PC | Tested on a console |
 |---|---|---|---|
 | Streaming module `3dscapture.cxi` (`...caa02`) | yes, from a clean checkout (`make console`) | C host tests (encoder, wire format, synthetic source, discovery, governor) | **no** |
-| What the module streams | -- | a **synthetic test pattern**: real framebuffer capture waits on the probe verdict | **no** |
+| What the module streams | -- | the **synthetic test pattern** by default; real framebuffer capture (`capture_source=fb`, opt-in) with conversion/fallback host-tested | **no** |
 | One-tap launcher (`.3dsx`) | yes | -- | **no** |
 | Probe modules (`probe.cxi`, probe2) | yes | log parser + triage against synthetic logs | **no** |
 | WCF2 protocol, simulators, viewers, Witness capture core | n/a | yes, incl. a simulator -> Witness end-to-end run | **no** (needs a console on a real LAN) |
@@ -107,9 +107,27 @@ Installing on a console: only via the test packages and the session
 card (`session-plan/SESSION-CARD.md`, `BUILDING.md` section 9), which
 place exactly the listed SD files and verify them first with
 `tools/verify_package2.py`. Nothing is ever installed to NAND.
-Performance toggles for hardware A/B runs (both off by default):
-`encoder_reuse=on` and `tcp_sndbuf_kb=N` in
-`sdmc:/3ds-capture/config.txt`.
+Opt-in toggles in `sdmc:/3ds-capture/config.txt` (all off by default;
+with none of them set the module behaves exactly as before):
+
+| Key | What it does | Needs |
+|---|---|---|
+| `capture_source=fb` | stream the real screens instead of the test pattern; any frame that can't be read falls back to the pattern | Luma (bit31), or the -ext CXI |
+| `fb_method=auto\|bit31\|vram\|gsp` | how fb finds/reads the framebuffers (`docs/CAPTURE.md` §1) | vram/gsp: -ext CXI |
+| `capture_eye=right` | top screen streams the 3D right eye (when 3D is on) | -- |
+| `fb_select=bottom` | pick the live buffer the way Rosalina does | -- |
+| `sleep_pause=on` | pause encoding while the lid is shut | -ext CXI |
+| `encode_core=1` / `2` | run the encoder on core 1 (or New 3DS core 2); falls back if refused | -ext CXI |
+| `encoder_reuse=on`, `tcp_sndbuf_kb=N` | performance A/B toggles | -- |
+
+`module-stream/build.sh` builds `3dscapture.cxi` (default exheader) and
+`3dscapture-ext.cxi` (+gsp::Gpu, +ptm:u, read-only VRAM mapping, cores
+0-1 + core-2 flag); both are program ID `00040130000caa02`, copy one.
+Details and the capture research: `docs/CAPTURE.md`.
+
+The viewer shows a status line (fps, kbit/s, drops, resolution, idle
+warning); `s` saves PNG screenshots, `--layout side` puts the screens
+side by side.
 
 ## Layout
 
