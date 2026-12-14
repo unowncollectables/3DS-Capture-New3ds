@@ -291,6 +291,12 @@ assert _WCF2_HEADER.size == 32, _WCF2_HEADER.size
 _FLAG_STREAM_END = 0x04
 _MAX_PAYLOAD = 163840
 _SCREEN_DIMS = {0: (400, 240), 1: (320, 240)}
+# Half-res amendment SS4 (the rule wcapture.parse_header applies):
+# 200x120 / 160x120 are legal too, with RES_HALF (bit 3) set iff the
+# frame is half-res. Without this a half-res-only stream never proved
+# identity through the TCP-hint path.
+_HALF_DIMS = {0: (200, 120), 1: (160, 120)}
+_FLAG_RES_HALF = 0x08
 
 
 def _validate_wcf2_frame(header_bytes, payload):
@@ -299,13 +305,20 @@ def _validate_wcf2_frame(header_bytes, payload):
     if len(header_bytes) != _WCF2_HEADER.size:
         return False
     (magic, version, header_len, screen_id, flags, _counter,
-     slice_index, _slice_count, _quality, colour_format,
+     slice_index, slice_count, _quality, colour_format,
      width, height, payload_len, _tick, crc) = _WCF2_HEADER.unpack(
         header_bytes)
     if magic != b"WCF2" or version != PROTOCOL_VERSION \
             or header_len != _WCF2_HEADER.size:
         return False
-    if _SCREEN_DIMS.get(screen_id) != (width, height):
+    if screen_id not in _SCREEN_DIMS:
+        return False
+    half = (width, height) == _HALF_DIMS[screen_id]
+    if not half and _SCREEN_DIMS[screen_id] != (width, height):
+        return False
+    if bool(flags & _FLAG_RES_HALF) != half:
+        return False
+    if slice_count != (4 if half else 8):
         return False
     if slice_index != 0 or colour_format != 0:
         return False
