@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: capture-v0-1-0
@@ -18,9 +18,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
+      - name: Check out the exact release source
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init -q .
+          git fetch -q --depth 1 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - name: Build pinned packaging tools
         shell: bash
         run: |
@@ -68,26 +73,6 @@ jobs:
           python3 tools/verify_package2.py release-assets/3DS-Capture-Compact-Preview-SD.zip
           python3 tools/package_witness_release.py release-assets/Witness-Windows.zip
           (cd release-assets && sha256sum -- *.zip Third-Party-Notices.txt > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
-      - uses: actions/upload-artifact@ea165f8d65a6e75b540449e92b4886f43607fa02
-        with:
-          name: capture-v0.1.0-verified
-          path: release-assets/
-          if-no-files-found: error
-
-  publish:
-    needs: build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: capture-v0.1.0-verified
-          path: release-assets
       - name: Publish verified preview, never overwrite an existing release
         shell: bash
         env:
