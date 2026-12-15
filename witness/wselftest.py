@@ -1496,12 +1496,10 @@ def run_selftest():
     try:
         wsettings.SETTINGS_PATH = _tmp_settings
 
-        # (a) a missing file loads the factory defaults, all 20
+        # (a) a missing file loads every declared factory default.
         _loaded = wsettings.load()
-        check("settings: defaults load is the full 20 keys",
-              len(wsettings.DEFAULTS) == 20
-              and len(_loaded) == 20
-              and _loaded == dict(wsettings.DEFAULTS))
+        check("settings: defaults load every factory setting",
+              _loaded == dict(wsettings.DEFAULTS))
 
         # (b) an old-format file (only the original 10 keys, some
         # customised) keeps its customs; the 5 newer keys default

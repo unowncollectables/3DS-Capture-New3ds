@@ -10,7 +10,7 @@ allowed_ext = {".bat", ".ico", ".json", ".md", ".png", ".ps1", ".py", ".pyw"}
 tracked = subprocess.check_output(
     ["git", "-C", str(root), "ls-tree", "-r", "--name-only", "-z", "HEAD", "witness"]
 ).decode().rstrip("\0").split("\0")
-members = ["LICENSE", "requirements.txt", "README.md"]
+members = ["LICENSE", "requirements.txt", "README.md", "tools/parse_capture_log.py"]
 for file in tracked:
     path = Path(file)
     if not file or path.parent != Path("witness") or path.suffix.lower() not in allowed_ext:
