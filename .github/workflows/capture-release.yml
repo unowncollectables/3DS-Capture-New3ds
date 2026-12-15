@@ -82,11 +82,11 @@ jobs:
         run: |
           set -euo pipefail
           (cd release-assets && sha256sum -c SHA256SUMS.txt)
-          if gh release view v0.1.0 >/dev/null 2>&1; then
+          if gh release view --repo "$GITHUB_REPOSITORY" v0.1.0 >/dev/null 2>&1; then
             echo "Release already exists; no edit made."
             exit 0
           fi
-          gh release create v0.1.0 --target "$GITHUB_SHA" --prerelease \
+          gh release create --repo "$GITHUB_REPOSITORY" v0.1.0 --target "$GITHUB_SHA" --prerelease \
             --title "3DS Capture + Witness v0.1.0 Preview" --notes-file RELEASE-NOTES.md \
             release-assets/3DS-Capture-SD.zip release-assets/3DS-Capture-Compact-Preview-SD.zip \
             release-assets/Witness-Windows.zip release-assets/SHA256SUMS.txt \
