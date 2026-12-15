@@ -45,8 +45,8 @@
 #include <malloc.h>
 
 #define SYSINIT_HEAP_WANT    0x60000u   /* 384 KiB malloc heap (peak use seen: ~92 KiB incl. thread stacks) */
-#define SYSINIT_HEAP_MIN     0x30000u   /* below this, take what fits */
 #define SYSINIT_LINEAR_WANT  0x10000u   /* 64 KiB: nothing uses linearAlloc */
+#define SYSINIT_HEAP_MIN     0x30000u
 
 extern char *fake_heap_start;
 extern char *fake_heap_end;

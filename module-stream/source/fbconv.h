@@ -103,5 +103,7 @@ const char *fbconv_validate(int screen, uint32_t pa, uint32_t fmt_reg,
  * LDM bursts instead of single LDRs. Same bytes, fewer bus
  * transactions on an uncached window. */
 void fbconv_set_burst(int on);
+/* Motion profile only. Select one column per half-res output column. */
+void fbconv_set_motion(int on);
 
 #endif

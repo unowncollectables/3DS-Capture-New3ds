@@ -814,6 +814,29 @@ void test_fb(int *checks, int *fails) {
     test_fb_jpeg_chain();
     test_validate();
     test_burst_identity();
+    fbconv_set_motion(1);
+    fbconv_set_burst(1);
+    for (int fmt = 0; fmt < 5; fmt++) {
+        for (int rows = 320; rows <= 800; rows = rows == 320 ? 400 : rows * 2) {
+            struct FbDesc d = make_fb(fmt, rows, 240 * bpp_spec(fmt) + 4);
+            int w = rows == 320 ? 160 : 200;
+            int ok = 1;
+            for (int y = 0; y < 120; y += 32) {
+                int lines = y == 96 ? 24 : 32;
+                ok &= fbconv_slice(&d, w, 1, y, lines, outbuf) == 0;
+                for (int j = 0; j < lines; j++)
+                    for (int x = 0; x < w; x++)
+                        for (int c = 0; c < 3; c++) {
+                            int sx = x * (rows / w), sy = 2 * (y + j);
+                            ok &= outbuf[3 * (j * w + x) + c] ==
+                                  (img[sx][sy][c] + img[sx][sy + 1][c]) / 2;
+                        }
+            }
+            CHECK(ok, "motion sampling fmt=%d rows=%d", fmt, rows);
+        }
+    }
+    fbconv_set_burst(0);
+    fbconv_set_motion(0);
     test_round1_guards();
     test_launch_quiet_capture();
 }

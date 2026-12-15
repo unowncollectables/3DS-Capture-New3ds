@@ -78,6 +78,15 @@ def run(check, skip):
           _png_size(_p) == (6, 4))
     try:
         from PIL import Image
+        # Low-contrast variation next to a sharp white vertical stroke.
+        pixels = bytes(v for v in (40, 44, 40, 255, 40, 44, 40) for _ in range(3))
+        entry = (1, 7, 1, pixels)
+        cleaned = wcapturetab.preview_source(entry, "Clean")
+        if cleaned is not None:
+            check("capture: clean reduces subtle noise and preserves strong edges",
+                  cleaned.getpixel((1, 0))[0] < 44 and cleaned.getpixel((3, 0))[0] == 255)
+            check("capture: pixel mode preserves the original RGB values",
+                  wcapturetab.preview_source(entry, "Pixel").tobytes() == pixels)
         _img = Image.open(_p).convert("RGB")
         check("capture: PNG pixels match what was written (Pillow reads it)",
               _img.tobytes() == rgb)

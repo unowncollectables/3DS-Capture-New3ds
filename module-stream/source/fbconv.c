@@ -58,7 +58,8 @@ const char *fbconv_validate(int screen, uint32_t pa, uint32_t fmt_reg,
     return NULL;
 }
 
-static int s_burst;
+static int s_burst, s_motion;
+void fbconv_set_motion(int on) { s_motion = !!on; }
 void fbconv_set_burst(int on) { s_burst = on ? 1 : 0; }
 
 /* One stored pixel -> expanded RGB. Byte reads only (no alignment
@@ -141,6 +142,34 @@ int fbconv_slice(const struct FbDesc *d, int out_w, int half, int y0,
     const unsigned n = (unsigned)(hf * vf);
     /* span buffers: [dx][elem]; uint32_t for alignment */
     uint32_t spanbuf[4][MAX_SPAN_PX];
+
+    /* Read just one stored row per output column. Keep the vertical
+     * two-pixel filter to preserve thin horizontal strokes. */
+    if (s_motion && half && hf >= 2) {
+        for (int x = 0; x < out_w; x++) {
+            const uint8_t *src = d->base + (size_t)(x * hf) * d->stride
+                                 + (size_t)first_elem * bpp;
+            copy_span((uint8_t *)spanbuf[0], src, span);
+            for (int y = 0; y < lines; y++) {
+                const uint8_t *p = (const uint8_t *)spanbuf[0]
+                                   + (lines - 1 - y) * 2 * bpp;
+                uint8_t *o = out + y * ostride + 3 * x;
+                if (d->fmt == FB_FMT_BGR8) {
+                    o[0] = (p[2] + p[5]) >> 1;
+                    o[1] = (p[1] + p[4]) >> 1;
+                    o[2] = (p[0] + p[3]) >> 1;
+                } else {
+                    unsigned r, g, b, r2, g2, b2;
+                    px(p, d->fmt, &r, &g, &b);
+                    px(p + bpp, d->fmt, &r2, &g2, &b2);
+                    o[0] = (r + r2) >> 1;
+                    o[1] = (g + g2) >> 1;
+                    o[2] = (b + b2) >> 1;
+                }
+            }
+        }
+        return 0;
+    }
 
     for (int x = 0; x < out_w; x++) {
         for (int dx = 0; dx < hf; dx++)

@@ -11,6 +11,7 @@
  * aborted frame sets DROP_BEFORE on the next sent frame (SS2.4).
  */
 #include "stream.h"
+#include "pacing.h"
 #include "capture.h"
 #include "wire.h"
 #include "jpeg_slice_encoder.h"
@@ -78,15 +79,9 @@ void capture_thread(void *arg) {
         if (next_top == 0) { next_top = t; next_bottom = t + (uint32_t)top_interval; }
 
         int screen = -1;
-        if (!g.encode_busy && !g.job_pending) {
-            if (g.cfg.screens != 1 && (int32_t)(t - next_top) >= 0) {
-                screen = 0;
-            } else if (bot_fps > 0 && g.cfg.screens != 0 &&
-                       (int32_t)(t - next_bottom) >= 0 &&
-                       (t - last_bottom_begin) >= (uint32_t)top_interval) {
-                screen = 1;   /* bottom only in gaps (SS5.4) */
-            }
-        }
+        if (!g.encode_busy && !g.job_pending)
+            screen = capture_due_screen(t, g.cfg.screens, bot_fps, next_top,
+                                        next_bottom, last_bottom_begin, top_interval);
         if (screen >= 0) {
             struct Job job;
             HB(HB_CAP, HBS_CAP_DISPATCH);
@@ -192,15 +187,17 @@ void encode_thread(void *arg) {
         int aborted = 0, discard = 0;
         if (!enc) aborted = 1;
         size_t out_len = 0;
+        uint64_t read_ticks = 0;
         for (int s = 0; s < nslices && !aborted; s++) {
             if (g.shutdown_req) { aborted = 1; break; }
             if (launch_quiet_now()) { discard = 1; break; }   /* hold-off: stop reading now */
             uint64_t t0 = now_tick();
             HB(HB_ENC, HBS_ENC_READ);
             capture_slice_scaled(screen, s, job.counter, half,
-                                 g.slice_buf[s & 1]);
+                                 g.slice_buf);
+            read_ticks += now_tick() - t0;
             HB(HB_ENC, HBS_ENC_JPEG);
-            int rc = jslice_feed(enc, g.slice_buf[s & 1],
+            int rc = jslice_feed(enc, g.slice_buf,
                                  capture_slice_lines_h(s, half));
             account_busy(t0);
             if (rc != JSLICE_OK) { aborted = 1; break; }   /* SS3.4.1 */
@@ -227,6 +224,7 @@ void encode_thread(void *arg) {
             uint32_t frame_ms = (uint32_t)((now_tick() - frame_t0) / 268112ULL);
             LightLock_Lock(&g.stats_lock);
             g.enc_ms_sum += frame_ms;
+            g.read_ticks_sum += read_ticks;
             g.enc_frames++;
             LightLock_Unlock(&g.stats_lock);
         }

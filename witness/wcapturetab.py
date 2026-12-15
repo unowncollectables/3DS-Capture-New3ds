@@ -37,7 +37,13 @@ import threading
 import time
 import zlib
 
+try:
+    from PIL import Image, ImageChops, ImageFilter, ImageTk
+except ImportError:
+    Image = ImageTk = None
+
 import wcapture
+import wsettings
 import wtheme
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -183,6 +189,7 @@ class CaptureController(object):
             data_port=int(settings.get("capture_port", 39733)),
             autoconnect=bool(settings.get("capture_autoconnect", False)))
         self.core.frame_sinks.append(self._frame_sink)
+        self.capture_ticks = {}           # sid -> sender time in milliseconds
         self.latest = {}                  # sid -> (counter, w, h, rgb)
         self.fresh = set()                # screens with an unpainted frame
         self._samples = collections.deque(maxlen=64)   # (t, received)
@@ -280,7 +287,8 @@ class CaptureController(object):
             except queue.Empty:
                 break
             if ev[0] == "cap_frame":
-                _k, sid, counter, _tick, w, h, rgb = ev
+                _k, sid, counter, tick, w, h, rgb = ev
+                self.capture_ticks[sid] = tick
                 self.latest[sid] = (counter, w, h, rgb)
                 self.fresh.add(sid)
                 changed.add(sid)
@@ -327,7 +335,8 @@ class CaptureController(object):
         rung = None
         q = snap.get("quality", {}).get(0)
         if q is not None:
-            rung = wcapture.rung_for_quality(q)
+            rung = ("Q%d" % q if snap["half_res"].get(0)
+                    else wcapture.rung_for_quality(q))
         return {
             "state": mapped,
             "state_label": wtheme.state_label(mapped),
@@ -474,8 +483,56 @@ def build_tab(app, parent):
     return CaptureTab(app, parent)
 
 
+def fit_screens(width, height, chrome, choice="auto"):
+    """One unit is a third of the picture height. Both screens share it."""
+    gap = 8
+    side = min((width - 2 * chrome[0] - gap) // 9, (height - chrome[1]) // 3)
+    stack = min((width - chrome[0]) // 5, (height - 2 * chrome[1] - gap) // 6)
+    unit = max(1, side, stack)
+    if choice in ("1x", "2x"):
+        unit = min(unit, 80 * int(choice[0]))
+    return unit, side >= unit
+
+
+# Keep high-contrast strokes intact. Fade out the local averaging as
+# the difference between a pixel and its neighbourhood rises.
+_EDGE_MASK = [min(255, max(0, (delta - 2) * 32)) for delta in range(256)]
+
+
+def preview_source(entry, mode):
+    """Do any cleanup once per decoded frame at console resolution."""
+    if Image is None:
+        return None
+    _, w, h, rgb = entry
+    frame = Image.frombytes("RGB", (w, h), rgb)
+    if mode == "Clean":
+        mean = frame.filter(ImageFilter.BoxBlur(0.75))
+        delta = ImageChops.difference(frame, mean).convert("L")
+        frame = Image.composite(frame, mean, delta.point(_EDGE_MASK))
+    return frame
+
+
+def preview_image(tk, entry, unit, sid, frame, mode):
+    """Resize the preview only. Recording and screenshots keep source pixels."""
+    _, w, h, rgb = entry
+    target = ((5 - sid) * unit, 3 * unit)
+    if frame is not None:
+        if frame.size != target:
+            methods = getattr(Image, "Resampling", Image)
+            method = {"Clean": methods.BICUBIC, "Smooth": methods.BILINEAR,
+                      "Pixel": methods.NEAREST}[mode]
+            frame = frame.resize(target, method)
+        return ImageTk.PhotoImage(frame)
+    ppm = b"P6\n%d %d\n255\n" % (w, h) + rgb
+    img = tk.PhotoImage(data=ppm)
+    if target[0] < w:
+        return img.subsample((w + target[0] - 1) // target[0])
+    return img.zoom(target[0] // w)
+
+
 class CaptureTab(object):
     POLL_MS = 40
+    STREAM_POLL_MS = 12
 
     def __init__(self, app, notebook):
         import tkinter as tk
@@ -492,6 +549,9 @@ class CaptureTab(object):
         self.frame = ttk.Frame(notebook)
         self.images = {}
         self._painted = {}
+        self._popouts = {}
+        self.player = None
+        self._was_visible = False
         self._status_at = 0.0
         self._alive = True
         self._log_shown = None
@@ -533,23 +593,44 @@ class CaptureTab(object):
                                          command=self.on_disconnect)
         self.disconnect_btn.pack(side="left", padx=(12, 0))
 
+        self.filter_var = tk.StringVar(value=self.app.settings.get("capture_filter", "Clean"))
+        ttk.Label(row, text="Preview:").pack(side="left", padx=(12, 3))
+        self.filter_box = ttk.Combobox(
+            row, textvariable=self.filter_var, width=8, state="readonly",
+            values=wsettings.SETTING_INFO["capture_filter"]["choices"])
+        self.filter_box.pack(side="left")
+        if Image is None:
+            self.filter_var.set("Pixel")
+            self.filter_box.configure(state="disabled")
+        self.filter_box.bind("<<ComboboxSelected>>", self.on_filter)
+
+        ttk.Button(row, text="Game Mode", style="Accent.TButton",
+                   command=self.game_mode).pack(side="left", padx=8)
+
         # the two screens
-        self.views = ttk.Frame(f)
+        self.views = ttk.Frame(f, width=780, height=300)
         self.views.pack(fill="both", expand=True, padx=8, pady=6)
         self.views.bind("<Configure>", lambda _e: self._relayout())
         self.cards, self.pics, self.titles = {}, {}, {}
         for sid in (0, 1):
             card = ttk.Frame(self.views, style="Card.TFrame",
-                             padding=wtheme.PAD_M)
-            title = ttk.Label(card, text=SCREEN_TITLES[sid],
+                             padding=4)
+            header = ttk.Frame(card, style="Card.TFrame")
+            header.pack(fill="x")
+            link = ttk.Label(header, text="Pop out", style="CardDim.TLabel",
+                             font=fonts["small_bold"], cursor="hand2")
+            link.pack(side="right", padx=4)
+            link.bind("<Button-1>", lambda e, i=sid: self._popout(i))
+            title = ttk.Label(header, text=SCREEN_TITLES[sid],
                               style="CardDim.TLabel",
                               font=fonts["small_bold"])
-            title.pack(anchor="w")
+            title.pack(side="left", fill="x", expand=True)
             pic = tk.Label(card, bg=pal["feed_bg"], fg=pal["dim"],
                            font=fonts["base"],
                            text="Waiting for your 3DS...",
-                           width=40 if sid == 0 else 32, height=10)
-            pic.pack(pady=(4, 0))
+                           bd=0, highlightthickness=0, cursor="hand2")
+            pic.pack(fill="both", expand=True, pady=(4, 0))
+            pic.bind("<Double-Button-1>", lambda e, i=sid: self._popout(i))
             self.cards[sid], self.pics[sid], self.titles[sid] = (
                 card, pic, title)
         self._layout = None
@@ -592,11 +673,9 @@ class CaptureTab(object):
                       fill="x", padx=8, pady=(2, 0))
 
         # capture.log summary
-        ttk.Label(f, text="WHAT THE 3DS MODULE DID (capture.log)",
-                  style="Dim.TLabel", font=fonts["small_bold"]).pack(
-                      anchor="w", padx=8, pady=(8, 0))
-        box = ttk.Frame(f)
-        box.pack(fill="x", padx=8, pady=(2, 8))
+        self.log_toggle = ttk.Button(f, text="Show capture log", command=self._toggle_log)
+        self.log_toggle.pack(anchor="w", padx=8, pady=3)
+        self.log_box = box = ttk.Frame(f)
         self.summary = tk.Text(
             box, height=7, wrap="word", bg=pal["feed_bg"],
             fg=pal["feed_fg"], font=fonts["base"], relief="flat",
@@ -625,50 +704,97 @@ class CaptureTab(object):
 
     # -- layout / painting ----------------------------------------------
 
-    def _scale(self):
-        choice = self.size_var.get()
-        if choice in ("1x", "2x"):
-            return int(choice[0])
+    def game_mode(self):
         try:
-            avail = self.views.winfo_width()
-        except Exception:
-            avail = 0
-        return 2 if avail >= 2 * (400 + 320) + 80 else 1
+            import wplayer
+            if self.player is None:
+                self.player = wplayer.Player(self)
+                self.ctl.core.game_mode = True
+            else:
+                wplayer.gl.restore_window(self.player.win)
+                wplayer.gl.focus_window(self.player.win)
+        except Exception as exc:
+            self._fail(f"Game Mode could not open. {exc}")
+
+    def _toggle_log(self):
+        if self.log_box.winfo_manager():
+            self.log_box.pack_forget()
+            self.log_toggle.configure(text="Show capture log")
+        else:
+            self.log_box.pack(fill="x", padx=8, pady=(2, 8))
+            self.log_toggle.configure(text="Hide capture log")
 
     def _relayout(self):
-        scale = self._scale()
-        side = self.views.winfo_width() >= scale * (400 + 320) + 80
-        mode = (scale, side)
+        width, height = self.views.winfo_width(), self.views.winfo_height()
+        chrome = (12, 16 + self.titles[0].master.winfo_reqheight())
+        unit, side = fit_screens(width, height, chrome, self.size_var.get())
+        mode = (unit, side, width, height, chrome)
         if mode == self._layout:
             return
         self._layout = mode
+        card_h = 3 * unit + chrome[1]
+        left = (width - 9 * unit - 2 * chrome[0] - 8) // 2
         for sid in (0, 1):
-            self.cards[sid].grid_forget()
-        if side:
-            self.cards[0].grid(row=0, column=0, padx=(0, 6), sticky="n")
-            self.cards[1].grid(row=0, column=1, sticky="n")
-        else:
-            self.cards[0].grid(row=0, column=0, sticky="n")
-            self.cards[1].grid(row=1, column=0, pady=(6, 0), sticky="n")
-        self._painted.clear()          # repaint at the new size
-        for sid in self.ctl.latest:
-            self.ctl.fresh.add(sid)
+            card_w = (5 - sid) * unit + chrome[0]
+            if side:
+                x = left + sid * (5 * unit + chrome[0] + 8)
+                y = (height - card_h) // 2
+            else:
+                x = (width - card_w) // 2
+                y = (height - 2 * card_h - 8) // 2 + sid * (card_h + 8)
+            self.cards[sid].place(x=x, y=y, width=card_w, height=card_h)
+        self.ctl.fresh.update(self.ctl.latest)
+
+    def _popout(self, sid):
+        if sid in self._popouts:
+            win = self._popouts[sid].master
+            win.deiconify()
+            win.lift()
+            return
+        win = self.tk.Toplevel(self.root)
+        win.title("%s - The Witness  |  F11 fullscreen  |  Esc to exit fullscreen"
+                  % SCREEN_TITLES[sid])
+        win.geometry("%dx480" % ((5 - sid) * 160))
+        pic = self.tk.Label(win, bg="black", fg="white", bd=0, highlightthickness=0,
+                            text="Waiting for your 3DS...")
+        pic.pack(fill="both", expand=True)
+        self._popouts[sid] = pic
+        pic.bind("<Configure>", lambda e: self.ctl.fresh.add(sid))
+
+        def toggle(event):
+            win.attributes("-fullscreen", not win.attributes("-fullscreen"))
+            return "break"
+
+        win.bind("<F11>", toggle)
+        pic.bind("<Double-Button-1>", toggle)
+        win.bind("<Escape>", lambda e: win.attributes("-fullscreen", False))
+        win.protocol("WM_DELETE_WINDOW", lambda: self._close_popout(sid))
+        self.ctl.fresh.add(sid)
+
+    def _close_popout(self, sid):
+        self._popouts.pop(sid).master.destroy()
 
     def _paint(self, sid):
         entry = self.ctl.latest.get(sid)
         if entry is None:
             return
-        counter, w, h, rgb = entry
-        scale = self._scale()
-        key = (counter, scale)
+        mode = self.filter_var.get()
+        frame = preview_source(entry, mode)
+        pic = self._popouts.get(sid)
+        if pic is not None and pic.winfo_ismapped():
+            unit = max(1, min(pic.winfo_width() // (5 - sid), pic.winfo_height() // 3))
+            pic.image = preview_image(self.tk, entry, unit, sid, frame, mode)
+            pic.configure(image=pic.image, text="")
+        if self.player is not None or not self._visible():
+            return
+        counter, w, h, _ = entry
+        unit = self._layout[0]
+        key = (counter, w, h, unit, mode)
         if self._painted.get(sid) == key:
             return
-        ppm = b"P6\n%d %d\n255\n" % (w, h) + rgb
-        img = self.tk.PhotoImage(data=ppm)
-        if scale > 1:
-            img = img.zoom(scale, scale)
-        self.images[sid] = img                       # keep a reference
-        self.pics[sid].configure(image=img, text="", width=0, height=0)
+        img = preview_image(self.tk, entry, unit, sid, frame, mode)
+        self.images[sid] = img
+        self.pics[sid].configure(image=img, text="")
         self._painted[sid] = key
         res = self.ctl.core.resolution.get(sid)
         self.titles[sid].configure(
@@ -687,10 +813,17 @@ class CaptureTab(object):
             return
         try:
             self.ctl.pump()
-            if self._visible():
+            visible = self.player is None and self._visible()
+            if visible and not self._was_visible:
+                self._painted.clear()
+                self.ctl.fresh.update(self.ctl.latest)
+            self._was_visible = visible
+            # Explicit pop-outs can stay live while Game Mode owns the preview.
+            if self._popouts or visible:
                 for sid in sorted(self.ctl.fresh):
-                    self._paint(sid)
-                self.ctl.fresh.clear()
+                    if visible or sid in self._popouts:
+                        self._paint(sid)
+                        self.ctl.fresh.discard(sid)
             now = time.monotonic()
             if now - self._status_at >= 0.5:
                 self._status_at = now
@@ -700,10 +833,15 @@ class CaptureTab(object):
                 self._log_shown = self.ctl.log_result
                 ok, lines = self._log_shown
                 self._set_summary(lines)
+                if not self.log_box.winfo_manager():
+                    self._toggle_log()
                 self.note_var.set("Read the capture.log." if ok else
                                   "That file couldn't be read as a capture log.")
         finally:
-            self.root.after(self.POLL_MS, self._tick)
+            streaming = self.ctl.core.state == wcapture.ST_STREAMING
+            active = streaming and (self._visible() or self._popouts)
+            delay = self.STREAM_POLL_MS if active else self.POLL_MS
+            self.root.after(6 if self.player else delay, self._tick)
 
     def _refresh_status(self, now):
         st = self.ctl.status(now)
@@ -816,8 +954,23 @@ class CaptureTab(object):
         self._say("Reading %s ..." % path)
         self.ctl.load_log(path)
 
+    def on_filter(self, _event=None):
+        mode = self.filter_var.get()
+        self.app.settings["capture_filter"] = mode
+        self.app._set_vars["capture_filter"].set(mode)
+        self.app._save_settings()
+        self.ctl.fresh.update(self.ctl.latest)
+
+    def apply_preview_settings(self):
+        if Image is not None:
+            self.filter_var.set(self.app.settings["capture_filter"])
+        self.size_var.set(self.app.settings["capture_size"])
+        self._relayout()
+        self.ctl.fresh.update(self.ctl.latest)
+
     def on_size(self, _event=None):
         self.app.settings["capture_size"] = self.size_var.get()
+        self.app._set_vars["capture_size"].set(self.size_var.get())
         self.app._save_settings()
         self._layout = None
         self._relayout()
@@ -838,6 +991,10 @@ class CaptureTab(object):
 
     def close(self):
         self._alive = False
+        if self.player:
+            self.player.close()
+        for sid in list(self._popouts):
+            self._close_popout(sid)
         try:
             self.ctl.stop()
         except Exception:

@@ -149,3 +149,34 @@ because encoding used ~50 % of a core against a 25 % budget; at R5 the
 encoder cannot climb (needs <= 15 % CPU), so cpu_governor=off + the
 speed toggles (config 44) is the fix. Not done yet: duplicate-frame
 skipping and event-driven pacing.
+
+## Motion preview and compact builds
+
+Run `bash build.sh COMPACT=1` in module-stream. Use the default
+`3dscapture.cxi` as `/luma/sysmodules/00040130000CAA02.cxi` with
+[profile 45](45-fb-bit31-motion.txt) as `/3ds-capture/config.txt`.
+Back up both files before replacing them. Restore the pair to roll back.
+
+Motion sends 200x120 and 160x120 JPEGs. Witness enlarges the preview.
+Thin vertical details can disappear because the module reads one source
+column per output column and averages two vertical samples. M0 through M5
+target 30/20, 25/15, 20/10, 16/8, 13/6 and 10/5 fps. The 55% governor
+threshold applies to timed capture and JPEG work on one core. It is a
+soft threshold. The lowest rung can still exceed it. Existing profiles
+retain their sampling rules.
+
+The compact build uses a 128 KiB queue and a 64 KiB JPEG limit.
+Both builds keep the 384 KiB heap and 64 KiB linear heap. Motion mode
+reserves 256 KiB for sockets even with an older profile. On hardware
+the 64 KiB profile answered discovery but TCP accept returned ENOMEM. Oversize JPEGs drop.
+Use the regular build for high-quality full-size streaming.
+The launcher CIA requests 124 MiB for itself on New 3DS. Each game has
+its own application memory mode.
+
+For a compatibility test, launch each game from HOME after a cold boot
+without capture, then repeat with capture running. Compare the same
+game build and launch order. Allow 12 seconds for each launch pause,
+then stream the same scene for at least 30 seconds. Compare per-screen
+counter deltas over time, drops, util_pct, read_us_avg and enc_ms_avg.
+QUIET begin logs app_limit in bytes. Compare it with the game's own
+memory log. A reboot ends the module session.

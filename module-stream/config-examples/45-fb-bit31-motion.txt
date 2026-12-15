@@ -1,0 +1,18 @@
+# Motion preview. Requires a build with ladder_variant=motion.
+# 200x120 top, 160x120 bottom. Starts at 30/20 and backs off under load.
+capture_source=fb
+fb_method=bit31
+screens=both
+bottom_floor_fps=5
+fb_gpu_guard=on
+encode_prio=low
+launch_quiet_ms=12000
+heartbeat=off
+soc_buffer_kb=256
+ladder_variant=motion
+ladder_start=0
+jpeg_fast=on
+fb_burst=on
+encoder_reuse=on
+cpu_governor=on
+cpu_budget_pct=55

@@ -3,3 +3,7 @@
 # BUILDING.md section 1.5 pins Pillow 10.2.0 / CPython 3.12 as the verified
 # combination; newer Pillow generally works but is not verified here.
 Pillow>=10.2
+# Optional Witness GPU game viewer and MP4 recording
+moderngl>=5.12
+glfw>=2.9
+imageio-ffmpeg>=0.6

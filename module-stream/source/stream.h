@@ -18,11 +18,18 @@
 
 /* ---- PROTOCOL SS3.3 arena sizes ---- */
 #define SLICE_BUF_BYTES     38400u    /* 400 x 32 x RGB888 */
-#define STAGING_BYTES       163840u   /* MAX_PAYLOAD */
+#ifdef CAPTURE_COMPACT
+#define STAGING_BYTES       65536u   /* bounded JPEG destination */
+#define SEND_RING_BYTES     131072u
+#else
+#define STAGING_BYTES       163840u
 #define SEND_RING_BYTES     262144u
+#endif
+/* Discovery worked at 64 KiB but TCP accept failed with ENOMEM. */
+#define SOC_CTX_BYTES       262144u
 #define LOG_RING_BYTES      16384u
-#define MAX_PAYLOAD         163840u
-#define SOC_CTX_BYTES       0x40000u  /* soc:U context, service-owned: static MAX (256 KiB; was 512 KiB) */
+#define MAX_PAYLOAD         STAGING_BYTES
+_Static_assert(SEND_RING_BYTES >= STAGING_BYTES + 32, "packet must fit");
 
 /* ---- config (ARCHITECTURE SS5 keys/defaults) ---- */
 struct Config {
@@ -133,7 +140,7 @@ struct Shared {
     volatile uint32_t hb_count[HB_THREADS];
 
     /* static arena (PROTOCOL SS3.3) */
-    uint8_t slice_buf[2][SLICE_BUF_BYTES];
+    uint8_t slice_buf[SLICE_BUF_BYTES]; /* synchronous jpeg_write_scanlines */
     uint8_t staging[STAGING_BYTES];
     uint8_t send_ring[SEND_RING_BYTES];
     uint8_t log_ring[LOG_RING_BYTES];
@@ -175,6 +182,7 @@ struct Shared {
     uint32_t frames_screen[2];      /* sent frames per screen (STATS top_ok/bot_ok) */
     uint32_t queue_drops_total, aborts_total;
     uint32_t queue_drops_win, aborts_win;   /* trailing-1s, supervisor-kept */
+    uint64_t read_ticks_sum;
     uint32_t enc_ms_sum, enc_frames;        /* encode-time telemetry */
     uint32_t send_lat_sum_ms, send_lat_cnt; /* completed sends, cur tick */
 

@@ -438,8 +438,7 @@ void capture_shutdown(void) {
     s_snap_valid = 0;
 }
 
-uint64_t capture_checksum(int screen) {
-    static uint8_t buf[400 * 32 * 3];
+uint64_t capture_checksum_into(int screen, uint8_t *buf) {
     capture_slice(screen, 0, 0, buf);
     size_t n = (size_t)capture_width(screen) * 32 * 3;
     uint64_t h = 1469598103934665603ULL;

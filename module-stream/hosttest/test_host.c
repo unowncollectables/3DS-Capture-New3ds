@@ -27,6 +27,7 @@
 #include "governor.h"
 #include "jpeg_slice_encoder.h"
 #include "launch.h"
+#include "pacing.h"
 
 /* Reference (original) synthetic renderer, symbols prefixed ref_. */
 void ref_capture_slice(int screen, int slice, uint32_t seq, uint8_t *out);
@@ -375,6 +376,15 @@ static void test_launch(void) {
     struct LaunchQuiet q = {0, 0};
     CHECK(!launch_quiet_active(&q, 100), "closed by default");
     CHECK(launch_quiet_begin(&q, 1000, 8000) == 1, "window opens");
+    /* Another title can launch before the first hold expires. */
+    struct LaunchQuiet second = {0};
+    launch_quiet_begin(&second, 1000, 8000);
+    launch_watch_rebase(&w, 64u << 20);
+    CHECK(launch_watch_step(&w, 0) == LAUNCH_EV_APP_DOWN &&
+          launch_watch_step(&w, 124u << 20) == LAUNCH_EV_APP_UP &&
+          launch_quiet_begin(&second, 5000, 8000) &&
+          launch_quiet_active(&second, 12999) && launch_quiet_take_end(&second, 13000),
+          "rapid relaunch gets its own full quiet window");
     CHECK(launch_quiet_active(&q, 1000) && launch_quiet_active(&q, 8999), "open through 8 s");
     CHECK(!launch_quiet_active(&q, 9000), "closed at exactly launch_quiet_ms");
     CHECK(launch_quiet_begin(&q, 2000, 3000) == 0, "a shorter request does not shrink it");
@@ -431,11 +441,57 @@ static void test_governor_cpu_off(void) {
     gov_state_init_variant(&s, 20, 75, LADDER_PINNED);
     gov_set_start_rung(&s, 0);
     CHECK(gov_current(&s)->top_fps <= 20, "fps_cap 20 clamps ladder_start (rung %d)", s.rung);
+    int variant = -1;
+    CHECK(gov_parse_variant("motion", &variant) && variant == LADDER_MOTION, "motion parsed");
+    gov_state_init_variant(&s, 30, 75, variant);
+    gov_set_start_rung(&s, 0);
+    CHECK(gov_current(&s)->top_fps == 30 && gov_current(&s)->bottom_fps == 20, "motion targets");
+    for (int i = 0; i < 6; i++) {
+        CHECK(s.rung == i && gov_current(&s)->half && gov_current(&s)->bottom_fps >= 5,
+              "motion load shedding %d", i);
+        gov_state_tick(&s, &abrt, &ev);
+    }
+    gov_state_init_variant(&s, 20, 75, LADDER_PINNED);
     gov_set_start_rung(&s, 99);
     CHECK(s.rung == 5, "ladder_start beyond the table clamps to the floor");
 }
 
+static void test_capture_pacing(void) {
+    CHECK(capture_due_screen(200, 0, 5, 210, 100, 0, 50) == -1, "top only");
+    CHECK(capture_due_screen(200, 1, 5, 100, 200, 0, 50) == 1, "bottom only");
+    CHECK(capture_due_screen(200, 2, 0, 200, 100, 0, 50) == 0, "bottom shed");
+    CHECK(capture_due_screen(200, 2, 5, 200, 200, 0, 50) == 0, "tie goes to top");
+    CHECK(capture_due_screen(10, 2, 5, 5, UINT32_MAX-10, UINT32_MAX-210, 50) == 1,
+          "earlier bottom deadline across clock wrap");
+    /* 20/5 target. Compare to the old top-first choice under saturation. */
+    for (int legacy = 0; legacy < 2; legacy++) {
+        int counts[2] = {0, 0};
+        uint32_t top = 0, bottom = 50, last = 0, busy_until = 0, worst = 0;
+        for (uint32_t t = 0; t < 20000; t += 5) {
+            if (t < busy_until) continue;
+            int sid = legacy && t >= top ? 0 :
+                capture_due_screen(t, 2, 5, top, bottom, last, 50);
+            if (sid < 0) continue;
+            counts[sid]++;
+            if (sid == 0) {
+                top = t + 50;
+                busy_until = t + 62;
+            } else {
+                if (t - last > worst) worst = t - last;
+                last = t;
+                bottom = t + 200;
+                busy_until = t + 35;
+            }
+        }
+        printf("20s pacing %s: top=%d bottom=%d max_bottom_gap_ms=%u\n",
+               legacy ? "old" : "fair", counts[0], counts[1], (unsigned)worst);
+        CHECK(legacy ? counts[1] == 0 : (counts[0] > 220 && counts[1] >= 80 && worst <= 260),
+              "saturated pacing legacy=%d", legacy);
+    }
+}
+
 int main(int argc, char **argv) {
+    test_capture_pacing();
     int bench = argc > 1 && strcmp(argv[1], "--bench") == 0;
     test_synth_identity();
     test_wire();

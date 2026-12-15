@@ -56,8 +56,18 @@ static const char *const LABELS_HALFRES_B[9] = {
     "R0", "R1", "R2", "R3", "R4", "R5", "R5'", "R6'", "R7'"
 };
 
+/* Keep both screens live and avoid reallocating encoders on transitions. */
+static const struct Rung RUNGS_MOTION[] = {
+    {30, 65, 20, 1}, {25, 62, 15, 1}, {20, 60, 10, 1},
+    {16, 57, 8, 1},  {13, 52, 6, 1},  {10, 40, 5, 1},
+};
+static const char *const LABELS_MOTION[] = {"M0", "M1", "M2", "M3", "M4", "M5"};
+
 const struct Rung *gov_table_for(int variant, int *count_out) {
     switch (variant) {
+    case LADDER_MOTION:
+        if (count_out) *count_out = sizeof RUNGS_MOTION / sizeof *RUNGS_MOTION;
+        return RUNGS_MOTION;
     case LADDER_HALFRES_A:
         if (count_out) *count_out = 8;
         return RUNGS_HALFRES_A;
@@ -75,6 +85,7 @@ const char *gov_rung_label(int variant, int idx) {
     gov_table_for(variant, &count);
     if (idx < 0 || idx >= count) return "R?";
     switch (variant) {
+    case LADDER_MOTION: return LABELS_MOTION[idx];
     case LADDER_HALFRES_A: return LABELS_HALFRES_A[idx];
     case LADDER_HALFRES_B: return LABELS_HALFRES_B[idx];
     default:               return LABELS_PINNED[idx];
@@ -84,6 +95,7 @@ const char *gov_rung_label(int variant, int idx) {
 int gov_parse_variant(const char *s, int *variant_out) {
     if (!s || !variant_out) return 0;
     if (!strcasecmp(s, "pinned"))         *variant_out = LADDER_PINNED;
+    else if (!strcasecmp(s, "motion"))    *variant_out = LADDER_MOTION;
     else if (!strcasecmp(s, "halfres_a")) *variant_out = LADDER_HALFRES_A;
     else if (!strcasecmp(s, "halfres_b")) *variant_out = LADDER_HALFRES_B;
     else return 0;
@@ -105,7 +117,7 @@ int gov_rung_eligible(const struct GovState *s, int idx) {
 
 void gov_state_init_variant(struct GovState *s, int fps_cap,
                             int quality_cap, int variant) {
-    if (variant != LADDER_HALFRES_A && variant != LADDER_HALFRES_B)
+    if (variant != LADDER_MOTION && variant != LADDER_HALFRES_A && variant != LADDER_HALFRES_B)
         variant = LADDER_PINNED;
     s->variant = variant;
     gov_table_for(variant, &s->rung_count);

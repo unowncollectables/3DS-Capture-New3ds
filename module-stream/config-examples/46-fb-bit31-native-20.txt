@@ -1,0 +1,19 @@
+# Native resolution, based on profile 44. Target 20 top / 5 bottom.
+# R3 uses Q55 to leave more time for the lower screen. Network pressure
+# and encoder aborts can still reduce FPS. CPU-based throttling is off.
+capture_source=fb
+fb_method=bit31
+screens=both
+bottom_floor_fps=5
+fb_gpu_guard=on
+encode_prio=low
+launch_quiet_ms=8000
+soc_buffer_kb=256
+jpeg_fast=on
+fb_burst=on
+encoder_reuse=on
+ladder_variant=pinned
+fps_cap=20
+jpeg_quality=55
+ladder_start=3
+cpu_governor=off

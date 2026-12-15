@@ -88,7 +88,7 @@ RE_NET = re.compile(r"3DSCAP NET state=(\S+)(?:\s+(.*))?$")
 # connect/gone counts stay exact.
 RE_NET_DISC = re.compile(r"3DSCAP NET discovery probe answered src=(\S+)")
 RE_LADDER = re.compile(
-    r"3DSCAP LADDER from=R(\d+(?:'|-full)?) to=R(\d+(?:'|-full)?)"
+    r"3DSCAP LADDER from=([RM]\d+(?:'|-full)?) to=([RM]\d+(?:'|-full)?)"
     r" reason=(\S+) class=(\S+)")
 # (Labels: R0..R5 on the pinned ladder; the half-res variants add R5',
 # R6', R7' and halfres_b's R5-full -- main.c gov_label().)
@@ -498,7 +498,7 @@ def parse(text):
         "paths": [], "probe2_tries": [], "probe2_fingerprint": None,
         "probe2_backdoor": None,
         "capture_events": [], "sleep_events": [], "core_events": [],
-        "config2": None, "hb_count": 0, "hb_last": [], "srv_notifications": [],
+        "launch_samples": [], "launch_limits": [], "config2": None, "hb_count": 0, "hb_last": [], "srv_notifications": [],
         "last_line": None,
     }
     prev_ok = prev_drop = 0
@@ -512,6 +512,14 @@ def parse(text):
             kv = dict(re.findall(r"(\w+)=(\S+)", m.group(1)))
             out["hb_count"] += 1
             out["hb_last"] = (out["hb_last"] + [{"line": lineno, "kv": kv}])[-2:]
+            continue
+        if "3DSCAP QUIET " in line:
+            limit = re.search(r"QUIET begin .*?app_limit=(\d+)", line)
+            if limit:
+                out["launch_limits"].append(int(limit.group(1)))
+            sample = re.search(r"QUIET end .*?app_used=(\d+)", line)
+            if sample:
+                out["launch_samples"].append(int(sample.group(1)))
             continue
         m = RE_CONFIG2.search(line)
         if m:
@@ -673,8 +681,8 @@ def parse(text):
             continue
         m = RE_LADDER.search(line)
         if m:
-            out["ladder"].append({"from": "R" + m.group(1),
-                                   "to": "R" + m.group(2),
+            out["ladder"].append({"from": m.group(1),
+                                   "to": m.group(2),
                                    "reason": m.group(3),
                                    "class": m.group(4), "line": lineno})
             continue
@@ -690,6 +698,8 @@ def parse(text):
                 cpu_frac, cpu_src = float(explicit_m.group(1)), "explicit"
             else:
                 cpu_frac, cpu_src = derived, "derived:busy_ms/window"
+            label = re.search(r"\brung_label=([RM]\d+(?:-full|')?)", line)
+            read = re.search(r"\bread_us_avg=(\d+)", line)
             out["stats"].append({
                 "index": len(out["stats"]) + 1, "line": lineno,
                 "window_s": window_s, "busy_ms": busy_ms,
@@ -700,7 +710,9 @@ def parse(text):
                 "frames_ok_total": ok, "frames_dropped_total": drop,
                 "frames_ok_delta": ok - prev_ok,
                 "frames_dropped_delta": drop - prev_drop,
-                "rung": rung_name(fps, q), "top_fps": fps, "quality": q,
+                "rung": label.group(1) if label else rung_name(fps, q),
+                "read_us_avg": int(read.group(1)) if read else None,
+                "top_fps": fps, "quality": q,
                 "screens": scr,
                 "peak1s": (int(RE_PEAK1S.search(line).group(1)) / 100.0
                            if RE_PEAK1S.search(line) else None),
@@ -1002,6 +1014,19 @@ def plain_summary(p, s):
                                              st["result"].lower())
         out.append("The module's own start-up check %s%s."
                    % (word, " (%s)" % st["reason"] if st["reason"] else ""))
+    if any(e["state"] == "DEGRADED" and e["kv"].get("reason") == "listener-lost"
+           and e["kv"].get("errno") == "12" for e in p["net_events"]):
+        out.append("The 3DS ran out of memory accepting a viewer connection. "
+                   "Discovery can still work. Use a module and config with "
+                   "a 256 KiB socket buffer.")
+    limits = p.get("launch_limits", [])
+    if limits:
+        out.append("Application memory limits at launch, oldest first (MiB): "
+                   + ", ".join("%.1f" % (n / 1048576) for n in limits[-8:]))
+    samples = p.get("launch_samples", [])
+    if samples:
+        out.append("Application memory in use after each launch pause, oldest first "
+                   "(MiB): " + ", ".join("%.1f" % (n / 1048576) for n in samples[-8:]))
     c2 = p.get("config2")
     if c2:
         defaults = {"fb_gpu_guard": "off", "encode_prio": "normal",
@@ -1036,14 +1061,20 @@ def plain_summary(p, s):
                % (s["client_connects"], s["client_gones"]))
     if p["stats"]:
         cf = s["cpu_frac"]
-        out.append("Over %d measuring windows the module used about %d%% "
-                   "of the CPU on average and up to %d%% at worst. %s"
-                   % (len(p["stats"]), round(cf["mean"] * 100),
-                      round(cf["max"] * 100),
-                      "That is inside the 25%% budget, so the game should "
-                      "not feel it." if cf["verdict"] == "PASS" else
-                      "That is over the 25% budget, so the game may "
-                      "stutter while streaming."))
+        budget = (c2 or {}).get("cpu_budget_pct", "25")
+        if not re.fullmatch(r"[1-8]\d", budget):
+            budget = "25"
+        peak = cf["max"] * 100
+        out.append("Capture and JPEG work averaged %.1f%% of one CPU core "
+                   "across %d windows. The busiest window was %.1f%%, %s "
+                   "the %s%% budget setting."
+                   % (cf["mean"] * 100, len(p["stats"]), peak,
+                      "over" if peak > int(budget) else "within", budget))
+        last = p["stats"][-1]
+        if last["read_us_avg"] is not None:
+            out.append("Last window averaged %.1f ms reading and converting "
+                       "each screen, included in %d ms total per frame."
+                       % (last["read_us_avg"] / 1000, last["enc_ms_avg"]))
         out.append("Frames sent: %d. Frames dropped on the 3DS: %d (%.1f%%)."
                    % (s["frames_ok_total"], s["frames_dropped_total"],
                       s["drop_pct"]))
@@ -1367,6 +1398,18 @@ def selftest():
         ("3 stats windows", len(p["stats"]) == 3),
         ("cpu_frac w1 = 0.10", abs(p["stats"][0]["cpu_frac"] - 0.10) < 1e-9),
         ("cpu_frac w3 = 0.30", abs(p["stats"][2]["cpu_frac"] - 0.30) < 1e-9),
+        ("listener ENOMEM explained", (lambda q: any(
+            "256 KiB socket buffer" in line for line in plain_summary(q, summarise(q))
+        ))(parse("3DSCAP NET state=DEGRADED reason=listener-lost errno=12"))),
+        ("motion timing and launch memory", (lambda q:
+            q["launch_limits"] == [130023424] and q["launch_samples"] == [67108864]
+            and q["ladder"][0]["to"] == "M1" and
+            q["stats"][0]["read_us_avg"] == 4567 and q["stats"][0]["rung"] == "M1"
+        )(parse("3DSCAP QUIET begin t=0 why=app-start app_used=6553600 ms=12000 app_limit=130023424\n"
+                "3DSCAP QUIET end t=12000 app_used=67108864\n"
+                "3DSCAP LADDER from=M0 to=M1 reason=cpu-soft class=soft\n"
+                "3DSCAP STATS window_s=5 busy_ms=1500 util_pct=30 enc_ms_avg=12 "
+                "frames_ok=100 frames_dropped=0 rung=25/62/both rung_label=M1 read_us_avg=4567"))),
         ("rung map w1 R2", p["stats"][0]["rung"] == "R2"),
         ("rung map w2 R1", p["stats"][1]["rung"] == "R1"),
         ("rung map w3 R0", p["stats"][2]["rung"] == "R0"),

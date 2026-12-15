@@ -1846,6 +1846,8 @@ class WitnessApp(object):
                     pass
             else:
                 self.settings[key] = var.get()
+        if self.capture is not None:
+            self.capture.apply_preview_settings()
         # a captures-folder change is a core rebuild, not a value
         new_outdir = self.settings.get("outdir")
         if new_outdir and new_outdir != self.core.outdir:
@@ -1885,6 +1887,8 @@ class WitnessApp(object):
             return
         defaults = wsettings.reset_defaults()
         self.settings.update(defaults)
+        if self.capture is not None:
+            self.capture.apply_preview_settings()
         for key, var in self._set_vars.items():
             if wsettings.SETTING_INFO[key]["kind"] == "bool":
                 var.set(bool(defaults[key]))

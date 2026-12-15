@@ -155,6 +155,7 @@ void capture_slice_scaled(int screen, int slice, uint32_t seq, int half,
 
 /* FNV-1a checksum over slice 0 at seq 0, for the boot self-test log
  * (ARCHITECTURE SS6.2 FB read line). */
-uint64_t capture_checksum(int screen);
+/* Caller supplies a full 400 x 32 RGB slice before workers start. */
+uint64_t capture_checksum_into(int screen, uint8_t *buf);
 
 #endif

@@ -70,6 +70,7 @@ DEFAULTS = {
     "capture_port": 39733,      # the console's TCP picture port
     "capture_autoconnect": False,   # look for the console as soon
                                     # as The Witness opens
+    "capture_filter": "Clean",
     "capture_size": "auto",     # picture size on the screen
     "capture_obs": False,       # also serve the pictures to OBS on
                                 # this PC (127.0.0.1 only)
@@ -225,9 +226,17 @@ SETTING_INFO = {
         "section": "3DS Capture",
         "restart_note": "Takes effect next time The Witness starts.",
     },
+    "capture_filter": {
+        "label": "3DS preview filter",
+        "description": "Clean reduces compression noise. Smooth blends pixels. Pixel keeps hard edges. Applies to the preview and pop-outs only.",
+        "kind": "choice",
+        "choices": ["Clean", "Smooth", "Pixel"],
+        "section": "3DS Capture",
+        "restart_note": None,
+    },
     "capture_size": {
         "label": "3DS picture size",
-        "description": "How big the 3DS pictures are drawn: Auto fits the window, or force normal (1x) or double (2x) size.",
+        "description": "Auto fits both screens to the window. Choose 1x or 2x to limit enlargement. Double-click a screen to open a separate viewer.",
         "kind": "choice",
         "choices": ["auto", "1x", "2x"],
         "section": "3DS Capture",

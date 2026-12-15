@@ -876,7 +876,8 @@ DARK_AFTER_S = 5.0
 DARK_DETAIL = (
     "The picture has gone dark -- the stream stopped sending "
     "frames, so the last picture is no longer live. The Witness "
-    "cannot tell why: the console may have gone to sleep, "
+    "cannot tell why. Capture pauses during game launches. "
+    "The console may also have gone to sleep, "
     "switched into DS/DSi mode (which cannot stream), ended the "
     "stream, or the connection may have been lost.")
 
@@ -1616,6 +1617,12 @@ class CaptureCore(object):
                 return False
             if not self.last_ip and self._pinned_target is None:
                 return False
+            # While viewing, keep retrying the established target only.
+            # Hold the backoff at its cap, and always respect manual Stop.
+            if (getattr(self, "game_mode", False) and self._pinned_target
+                    and max_cycles > 0 and self._reconnect_cycle >= max_cycles):
+                self._reconnect_cycle = max_cycles - 1
+                delay = max(5., delay)
             if self._reconnect_cycle >= max_cycles:
                 self._set_state(
                     ST_MANUAL,

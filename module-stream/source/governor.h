@@ -59,7 +59,8 @@ extern const struct Rung RUNGS[6];
 enum LadderVariant {
     LADDER_PINNED = 0,
     LADDER_HALFRES_A = 1,
-    LADDER_HALFRES_B = 2
+    LADDER_HALFRES_B = 2,
+    LADDER_MOTION = 3
 };
 
 #define GOV_MAX_RUNGS 9   /* halfres_b: R0..R4 + R5 + R5'/R6'/R7' */

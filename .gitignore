@@ -40,3 +40,5 @@ witness/ghostpacket-*.zip
 witness/*-digest.txt
 witness/*.sessions-index.json
 witness/.witness-*
+
+/module-stream/build-compact/

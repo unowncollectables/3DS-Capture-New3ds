@@ -245,7 +245,7 @@ static void config_defaults(struct Config *c) {
     c->heartbeat = 1; c->poll_relax = 1; c->worker_core = -2;   /* poll_relax on by default since round 5 */
     c->bottom_floor_fps = 5;   /* was 0 (2 in the examples): the bottom view stalled in Witness */
     c->legacy_appinit = 0; c->heap_greedy = 0;
-    c->soc_buffer_kb = 256; c->send_timeout_ms = 250; c->transition_quiet_ms = 2000;
+    c->soc_buffer_kb = SOC_CTX_BYTES / 1024; c->send_timeout_ms = 250; c->transition_quiet_ms = 2000;
     c->module_core = 1; c->heartbeat_ms = 1000;
     c->launch_quiet_ms = 8000;   /* round 7: idle this long after an app starts */
     c->cpu_governor = 1; c->ladder_start = 2;
@@ -451,7 +451,7 @@ static void config_load(struct Config *c) {
                 c->ladder_start = (int)v;
             else warnf(lineno, "ladder_start", "bad-value");
         } else if (!strcasecmp(key, "soc_buffer_kb")) {
-            if (parse_int_strict(val, &v) && v >= 64 && v <= 256 && (v % 4) == 0)
+            if (parse_int_strict(val, &v) && v >= 64 && v <= (long)(SOC_CTX_BYTES / 1024) && (v % 4) == 0)
                 c->soc_buffer_kb = (int)v;
             else warnf(lineno, "soc_buffer_kb", "bad-value");
         } else if (!strcasecmp(key, "send_timeout_ms")) {
@@ -667,9 +667,8 @@ static void sleep_watch_thread(void *arg) {
  * launch_quiet_ms. While the window is open every thread stands down
  * (see capture_thread, encode_thread, network_thread and the
  * supervisor loop): no framebuffer reads, no encoding, slow network
- * polling, no heartbeat writes. The window is re-armed from scratch at
- * its end (the watcher adopts whatever state it finds, it never fires
- * on the state it slept through). Only a kernel info query is used: no
+ * polling, no heartbeat writes. Continue sampling every 100 ms during
+ * the hold so a second launch gets a full window of its own. No
  * GSP, no vblank, no GPU register. */
 static struct LaunchWatch s_lwatch;
 static uint32_t s_lnext_poll;
@@ -691,16 +690,8 @@ void launch_poll(void) {
     if (g.cfg.launch_quiet_ms <= 0) return;
     uint32_t t = now_ms();
     uint32_t used = 0;
-    if (g.quiet.set) {
-        if (launch_quiet_active(&g.quiet, t)) return;     /* window open: stay out */
-        if (launch_quiet_take_end(&g.quiet, t)) {
-            if (appmem_used(&used)) launch_watch_rebase(&s_lwatch, used);
-            s_lnext_poll = t + LAUNCH_POLL_MS;
-            slogf("3DSCAP QUIET end t=%lu app_used=%lu", (unsigned long)t, (unsigned long)used);
-        }
-        return;
-    }
-    if ((int32_t)(t - s_lnext_poll) < 0) return;
+    int ended = launch_quiet_take_end(&g.quiet, t);
+    if (!ended && (int32_t)(t - s_lnext_poll) < 0) return;
     s_lnext_poll = t + LAUNCH_POLL_MS;
     if (!appmem_used(&used)) {
         if (!s_lfail_logged) {
@@ -709,6 +700,11 @@ void launch_poll(void) {
         }
         return;
     }
+    /* Used bytes alone cannot distinguish a small game from a small
+     * application region. Record the actual limit at both edges. */
+    if (ended)
+        slogf("3DSCAP QUIET end t=%lu app_used=%lu app_limit=%lu", (unsigned long)t,
+              (unsigned long)used, (unsigned long)osGetMemRegionSize(MEMREGION_APPLICATION));
     int primed = s_lwatch.primed;
     int ev = launch_watch_step(&s_lwatch, used);
     if (!primed)
@@ -717,12 +713,14 @@ void launch_poll(void) {
     if (ev == LAUNCH_EV_APP_UP) {
         if (launch_quiet_begin(&g.quiet, t, (uint32_t)g.cfg.launch_quiet_ms)) {
             capture_launch_quiet((uint32_t)g.cfg.launch_quiet_ms);
-            slogf("3DSCAP QUIET begin t=%lu why=app-start app_used=%lu ms=%d",
-                  (unsigned long)t, (unsigned long)used, g.cfg.launch_quiet_ms);
+            slogf("3DSCAP QUIET begin t=%lu why=app-start app_used=%lu ms=%d app_limit=%lu",
+                  (unsigned long)t, (unsigned long)used, g.cfg.launch_quiet_ms,
+                  (unsigned long)osGetMemRegionSize(MEMREGION_APPLICATION));
         }
     } else if (ev == LAUNCH_EV_APP_DOWN && s_llines < LAUNCH_LOG_MAX) {
         s_llines++;
-        slogf("3DSCAP QUIET app-exit t=%lu app_used=%lu", (unsigned long)t, (unsigned long)used);
+        slogf("3DSCAP QUIET app-exit t=%lu app_used=%lu app_limit=%lu", (unsigned long)t,
+              (unsigned long)used, (unsigned long)osGetMemRegionSize(MEMREGION_APPLICATION));
     }
 }
 
@@ -793,6 +791,14 @@ int main(void) {
     log_flush();
 
     config_load(&g.cfg);
+    /* Older motion profiles explicitly requested the failed 64 KiB
+     * configuration. Protect upgrades even if config.txt is retained. */
+    if (g.cfg.ladder_variant == LADDER_MOTION &&
+        g.cfg.soc_buffer_kb < (int)(SOC_CTX_BYTES / 1024)) {
+        g.cfg.soc_buffer_kb = SOC_CTX_BYTES / 1024;
+        slogf("3DSCAP NET state=CONFIG reason=motion-socket-reserve soc_buffer_kb=%d",
+              g.cfg.soc_buffer_kb);
+    }
     if (!g.cfg.log_on && log_file) {
         slogf("3DSCAP BOOT log=off requested by config; closing and removing the log");
         log_flush();
@@ -813,6 +819,7 @@ int main(void) {
           g.cfg.jpeg_quality,
           g.cfg.screens == 0 ? "top" : g.cfg.screens == 1 ? "bottom" : "both",
           g.cfg.discovery_on ? "on" : "off",
+          g.cfg.ladder_variant == LADDER_MOTION ? "motion" :
           g.cfg.ladder_variant == LADDER_HALFRES_A ? "halfres_a" :
           g.cfg.ladder_variant == LADDER_HALFRES_B ? "halfres_b" : "pinned",
           g.cfg.encoder_reuse ? "on" : "off", g.cfg.tcp_sndbuf_kb,
@@ -865,10 +872,11 @@ int main(void) {
               (unsigned long)sysinit_commit_free());
     }
 
-    /* Static arena: requested == allocated by construction. Total is
-     * accounted in STREAM-IMPL.md (PROTOCOL SS3.3 arena + stacks +
-     * soc context = 1,170,432 B, under the 1,572,864 B ceiling). */
-    slogf("3DSCAP MEM requested=1409336 allocated=1409336 result=OK failed_row=none");
+    /* Named buffers + reserved heaps. Thread stacks live in the heap.
+     * Excludes executable, kernel overhead and other small globals. */
+    unsigned long arena = sizeof g + SOC_CTX_BYTES + 32 + MAX_PAYLOAD
+                        + g_sysinit.heap_size + g_sysinit.linear_size;
+    slogf("3DSCAP MEM requested=%lu allocated=%lu result=OK failed_row=none", arena, arena);
     slogf("3DSCAP SVC name=srv: result=%s code=0x%08lX",
           R_SUCCEEDED(srv_rc) ? "GRANTED" : "DENIED", (unsigned long)srv_rc);
     slogf("3DSCAP SVC name=fs:USER result=%s code=0x%08lX",
@@ -889,6 +897,7 @@ int main(void) {
     capture_set_gpu_guard(g.cfg.fb_gpu_guard);
     capture_set_quiet_ms((uint32_t)g.cfg.transition_quiet_ms);
     fbconv_set_burst(g.cfg.fb_burst);
+    fbconv_set_motion(g.cfg.ladder_variant == LADDER_MOTION);
     capture_set_options(g.cfg.fb_cache, g.cfg.fb_snapshot);
     capture_configure(g.cfg.capture_source, g.cfg.fb_method,
                       g.cfg.capture_eye, g.cfg.fb_select);
@@ -901,8 +910,8 @@ int main(void) {
         slogf("3DSCAP CAPTURE try=first-read method=%s", capture_fb_method());
         log_flush();
     }
-    uint64_t cs_top = capture_checksum(0);
-    uint64_t cs_bot = capture_checksum(1);
+    uint64_t cs_top = capture_checksum_into(0, g.slice_buf);
+    uint64_t cs_bot = capture_checksum_into(1, g.slice_buf);
     int fb_live = 0;
     if (g.cfg.capture_source == CAPTURE_SOURCE_FB) {
         uint32_t pa[2] = {0, 0}, fr, st;
@@ -1065,11 +1074,21 @@ int main(void) {
                   g.client_connected ? 1 : 0, (unsigned long)fbf,
                   (unsigned long)patf, gov_label(g.gov.rung));
         }
-        if (g.log_used) log_flush();
+        if (!quiet && g.log_used) log_flush();
         if (sub_tick < 4 && !g.shutdown_req) continue;
         sub_tick = 0;
         HB(HB_MAIN, HBS_MAIN_GOV);
         if (!g.inert) { if (quiet) governor_hold_500ms(); else governor_tick_500ms(); }
+        /* Keep diagnostic writes buffered while a game initializes.
+         * Resume with a fresh measurement window after the hold. */
+        if (quiet && !g.shutdown_req) {
+            stats_accum_ms = 0;
+            LightLock_Lock(&g.stats_lock);
+            g.stats_busy_ticks = g.stats_peak_permille = 0;
+            g.read_ticks_sum = g.enc_ms_sum = g.enc_frames = 0;
+            LightLock_Unlock(&g.stats_lock);
+            continue;
+        }
         log_flush();
         /* STATS windows start at connect: while no viewer is
          * connected the window and its accumulators are held at zero,
@@ -1079,6 +1098,7 @@ int main(void) {
             LightLock_Lock(&g.stats_lock);
             g.stats_busy_ticks = 0;
             g.stats_peak_permille = 0;
+            g.read_ticks_sum = 0;
             g.enc_ms_sum = 0; g.enc_frames = 0;
             LightLock_Unlock(&g.stats_lock);
         } else {
@@ -1096,8 +1116,11 @@ int main(void) {
             uint32_t peak_pm = g.stats_peak_permille;
             g.stats_busy_ticks = 0;
             g.stats_peak_permille = 0;
+            uint32_t read_us_avg = g.enc_frames
+                ? g.read_ticks_sum * 1000 / TICKS_PER_MS / g.enc_frames : 0;
             uint32_t enc_ms_avg = g.enc_frames
                 ? g.enc_ms_sum / g.enc_frames : 0;
+            g.read_ticks_sum = 0;
             g.enc_ms_sum = 0; g.enc_frames = 0;
             LightLock_Unlock(&g.stats_lock);
             /* New fields go at the END (parse_capture_log matches the
@@ -1107,7 +1130,7 @@ int main(void) {
             uint32_t fbf = 0, patf = 0, skipped = 0, mid = 0;
             capture_counters(&fbf, &patf);
             capture_guard_counters(&skipped, &mid);
-            slogf("3DSCAP STATS window_s=5 busy_ms=%llu util_pct=%llu enc_ms_avg=%lu frames_ok=%lu frames_dropped=%lu rung=%d/%d/%s log_dropped=%lu log_lost_bytes=%lu log_write_failed=%d peak1s_pct=%lu fb_frames=%lu pattern_frames=%lu paused=%d fb_flips_mid=%lu fb_skipped=%lu fb_mid_aborts=%lu rung_label=%s heap_used=%lu top_ok=%lu bot_ok=%lu commit_free=%lu",
+            slogf("3DSCAP STATS window_s=5 busy_ms=%llu util_pct=%llu enc_ms_avg=%lu frames_ok=%lu frames_dropped=%lu rung=%d/%d/%s log_dropped=%lu log_lost_bytes=%lu log_write_failed=%d peak1s_pct=%lu fb_frames=%lu pattern_frames=%lu paused=%d fb_flips_mid=%lu fb_skipped=%lu fb_mid_aborts=%lu rung_label=%s heap_used=%lu top_ok=%lu bot_ok=%lu commit_free=%lu read_us_avg=%lu",
                   (unsigned long long)(busy / TICKS_PER_MS),
                   (unsigned long long)((busy / TICKS_PER_MS) * 100 / 5000),
                   (unsigned long)enc_ms_avg,
@@ -1124,7 +1147,7 @@ int main(void) {
                   gov_label(g.gov.rung),
                   (unsigned long)sysinit_heap_used(),
                   (unsigned long)g.frames_screen[0], (unsigned long)g.frames_screen[1],
-                  (unsigned long)sysinit_commit_free());
+                  (unsigned long)sysinit_commit_free(), (unsigned long)read_us_avg);
             log_flush();
         }
         if (g.shutdown_req) {

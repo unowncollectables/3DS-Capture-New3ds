@@ -16,7 +16,10 @@ TOPDIR ?= $(CURDIR)
 include $(DEVKITARM)/3ds_rules
 
 TARGET		:=	3dscapture
-BUILD		:=	build
+BUILD       := build
+ifeq ($(COMPACT),1)
+BUILD       := build-compact
+endif
 SOURCES		:=	source
 INCLUDES	:=	include
 
@@ -27,6 +30,10 @@ CFLAGS	:=	-g -Wall -Wextra -O2 -mword-relocations \
 			-ffunction-sections -fdata-sections \
 			$(ARCH)
 CFLAGS	+=	$(INCLUDE) -D__3DS__
+
+ifeq ($(COMPACT),1)
+CFLAGS += -DCAPTURE_COMPACT
+endif
 
 ASFLAGS	:=	-g $(ARCH)
 LDFLAGS	=	-specs=3dsx.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map) -Wl,--gc-sections
@@ -80,7 +87,11 @@ $(OUTPUT).cxi	:	$(OUTPUT).elf $(TOPDIR)/stream.rsf
 	@makerom -f ncch -rsf $(TOPDIR)/stream.rsf -o $@ -elf $<
 	@echo "built ... $(notdir $@)"
 
-$(OUTPUT).elf	:	$(OFILES)
+# Both profiles share output names. Always relink the selected objects
+# so switching back to an older build directory cannot ship stale code.
+.PHONY: FORCE
+FORCE:
+$(OUTPUT).elf	:	$(OFILES) FORCE
 
 -include $(DEPSDIR)/*.d
 
