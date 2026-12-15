@@ -12,6 +12,22 @@ budgets, discovery that actually finds the console, and setup that is
 one tap — not a per-boot ritual of launching injectors and typing IP
 addresses.
 
+## Download and set up
+
+Get both ZIPs from the [v0.1.0 Preview release](https://github.com/unowncollectables/3DS-Capture-New3ds/releases/tag/v0.1.0).
+
+| Download | Where it goes |
+|---|---|
+| **3DS-Capture-SD.zip** | Extract to the root of your **New 3DS / New 2DS** SD card. |
+| **Witness-Windows.zip** | Extract to a normal folder on your Windows PC. Requires Python 3.12 or newer from python.org. |
+
+1. On the handheld, enable Luma3DS's **Enable loading external FIRMs and modules** setting. Back up any existing capture config before copying the SD ZIP. Open **3dscapture-launcher** in the Homebrew Launcher and start capture. The included launcher CIA is an optional alternate shortcut; the Homebrew Launcher does not need it.
+2. On the PC, double-click **witness → INSTALL-CAPTURE.bat** once. Open **Witness (3DS Capture)**, choose **3DS Capture**, then connect. Keep the PC and handheld on the same trusted Wi-Fi network. If auto-discovery does not find the console, enter its LAN IP. Do not forward capture ports to the internet.
+3. The included default streams a test pattern. After it connects, stop capture and back up `3ds-capture/config.txt`. For real screenshots and gameplay, copy `config-examples/46-fb-bit31-native-20.txt` over `config.txt` and restart capture. Its 20 FPS cap and 5 FPS bottom-screen floor are settings, not guarantees. Keep the default module for this profile.
+4. In Witness Game Mode, **F6** is raw video, **F7** enhances actual incoming frames without interpolation, **I** toggles Motion 60, and **R** starts or stops MP4 recording.
+
+The release includes [checksums](https://github.com/unowncollectables/3DS-Capture-New3ds/releases/download/v0.1.0/SHA256SUMS.txt). The separate **Compact Preview SD ZIP** is for experimenting with reduced-resolution Motion mode (profile 45); use one SD bundle at a time. Start with the standard download.
+
 ## Architecture (Option B)
 
 - A tiny capture program with **its own title identity**
@@ -47,34 +63,11 @@ power-on" is permanently off the promise list. Every console-side
 build is audited against this rule from the built binary itself
 (`docs/AUDIT-*.md`): file-system access is Direct-SDMC only.
 
-## Honest status
+## Preview status
 
-**Nothing in this repository has run on a console yet.**
+The project owner has streamed real screens from a physical New 3DS and tried the Witness picture modes. This is an experimental release, not a guarantee of native FPS, low overhead, or compatibility in every title. Capture may fall back to the test pattern if it cannot read a framebuffer. Occasional tearing is still under investigation. F7 displays real frames; Motion 60 interpolates on the PC and does not increase the handheld's actual capture rate.
 
-Proven, PC-side and independently verified: the WCF2 protocol, the PC
-viewer and discovery (against a simulator emitting byte-identical
-frames through the same encoder), the Luma module build chain, the
-probe and streaming modules' structure and exheaders, the package
-safety verifier, and ~260k fuzz cases plus multi-hour soaks of the
-streaming chain.
-
-What that means in practice (2026-12-13, review pass):
-
-| Piece | Builds | Tested on PC | Tested on a console |
-|---|---|---|---|
-| Streaming module `3dscapture.cxi` (`...caa02`) | yes, from a clean checkout (`make console`) | C host tests (encoder, wire format, synthetic source, discovery, governor) | **no** |
-| What the module streams | -- | the **synthetic test pattern** by default; real framebuffer capture (`capture_source=fb`, opt-in) with conversion/fallback host-tested | **no** |
-| One-tap launcher (`.3dsx`) | yes | -- | **no** |
-| Probe modules (`probe.cxi`, probe2) | yes | log parser + triage against synthetic logs | **no** |
-| WCF2 protocol, simulators, viewers, Witness capture core | n/a | yes, incl. a simulator -> Witness end-to-end run | **no** (needs a console on a real LAN) |
-
-Awaiting hardware: whether a standalone module can read the
-framebuffers (the gating question), real ARM11 encode cost, and
-discovery on a real LAN. The next step is one session on a development
-console — see `session-plan/SESSION-CARD.md`, which runs the staged
-test packages in order. Test packages themselves (SD payloads) are
-deliberately **not** in this tree; they are assembled per
-`BUILDING.md` and verified with `tools/verify_package.py`.
+The release build runs the PC capture tests and checks the module IDs, service permissions, and SD package layout. See [the capture details](docs/CAPTURE.md), [the Windows quick start](docs/WINDOWS-QUICKSTART.md), and [the test plan](session-plan/SESSION-CARD.md) for troubleshooting. If you report a problem, include the profile, what was on each screen, and a redacted capture log. Do not post private recordings or network addresses.
 
 ## Quick start (PC side, no console needed)
 

@@ -153,7 +153,7 @@ skipping and event-driven pacing.
 ## Motion preview and compact builds
 
 Run `bash build.sh COMPACT=1` in module-stream. Use the default
-`3dscapture.cxi` as `/luma/sysmodules/00040130000CAA02.cxi` with
+`3dscapture.cxi` in the module location listed in `PLACEMENT.txt`, with
 [profile 45](45-fb-bit31-motion.txt) as `/3ds-capture/config.txt`.
 Back up both files before replacing them. Restore the pair to roll back.
 
