@@ -55,7 +55,7 @@ jobs:
           docker run --rm -v "$PWD:/src" -w /src \
             devkitpro/devkitarm@sha256:116afba8df8453961de2936ffab20dd441edf4d682856c1ec8b0e53d7ed0bbf5 \
             bash -euc '
-              dkp-pacman -Sy --noconfirm --needed 3ds-libjpeg-turbo
+              test -f /opt/devkitpro/portlibs/3ds/lib/libjpeg.a
               export PATH="/src/release-build/bin:$PATH"
               export DEVKITPRO=/opt/devkitpro
               export DEVKITARM=/opt/devkitpro/devkitARM
